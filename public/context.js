@@ -1,5 +1,36 @@
 // Shared, deterministic memory. Events contain evidence, never guesses about identity or wealth.
-export const FACT_KEYS = ['pickup', 'destination', 'pickupDate', 'returnDate', 'pickupTime', 'returnTime', 'passengers', 'bags', 'automatic', 'electric', 'childSeat', 'seatType', 'additionalDriver', 'crossBorder', 'snowChains'];
+export const FACT_KEYS = ['pickup', 'return', 'destination', 'pickupDate', 'returnDate', 'pickupTime', 'returnTime', 'passengers', 'bags', 'automatic', 'electric', 'childSeat', 'seatType', 'additionalDriver', 'crossBorder', 'snowChains'];
+export const TRIP_REQUIREMENTS = ['pickup', 'return', 'pickupDate', 'pickupTime', 'returnDate', 'returnTime'];
+
+export function missingTripFields(trip = {}) {
+  return TRIP_REQUIREMENTS.filter(key => !String(trip[key] || '').trim());
+}
+
+// The next prompt is limited to details needed to produce a real rental quote.
+// Its muted example changes with the remaining gap, rather than interrogating the customer.
+export function intakePrompt(trip = {}) {
+  const missing = missingTripFields(trip);
+  if (!missing.length) return { missing, question: 'Ready for another trip?', example: 'Add anything that helps us find the right car.' };
+  const needs = key => missing.includes(key);
+  const bothLocations = needs('pickup') && needs('return');
+  const allTiming = ['pickupDate', 'pickupTime', 'returnDate', 'returnTime'].every(needs);
+  let locationQuestion = '';
+  if (bothLocations) locationQuestion = 'Where should we pick up and return the car';
+  else if (needs('pickup')) locationQuestion = 'Where should we pick up the car';
+  else if (needs('return')) locationQuestion = 'Where should we return it';
+  let timingQuestion = '';
+  if (allTiming) timingQuestion = 'when does the rental start and end';
+  else if (needs('pickupDate') || needs('pickupTime')) timingQuestion = 'when should the rental start';
+  else if (needs('returnDate') || needs('returnTime')) timingQuestion = 'when should the rental end';
+  const question = locationQuestion && timingQuestion ? `${locationQuestion}, and ${timingQuestion}` : locationQuestion || timingQuestion;
+  const example = [
+    needs('pickup') && 'pick up at [city or airport]',
+    needs('return') && 'return to [city or airport]',
+    (needs('pickupDate') || needs('pickupTime')) && 'start on YYYY-MM-DD at HH:MM',
+    (needs('returnDate') || needs('returnTime')) && 'end on YYYY-MM-DD at HH:MM',
+  ].filter(Boolean).join('; ');
+  return { missing, question: `${question}?`, example: example ? `For example: ${example}.` : 'Add anything that helps us find the right car.' };
+}
 export function cleanFacts(input = {}) {
   const result = {};
   for (const key of FACT_KEYS) {
@@ -96,13 +127,19 @@ export function extractLocal(text) {
   if (facts.childSeat && /\bbaby seat\b/i.test(text)) facts.seatType = 'baby';
   else if (facts.childSeat) facts.seatType = 'child';
   if (/\bbooster seat\b/i.test(text)) { facts.childSeat = !/\b(?:no|without) (?:a )?booster seat\b/i.test(text); if (facts.childSeat) facts.seatType = 'booster'; }
-  const pickup = text.match(/(?:pickup|pick up|leaving|departing)\s+(?:at|from|in)?\s*(Munich Airport|Munich|Berlin Airport|Berlin|Frankfurt Airport|Frankfurt)\b/i);
+  const location = "([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ .'-]{1,100}?)";
+  const pickup = text.match(new RegExp(`(?:pickup|pick up|leaving|departing)\\s+(?:at|from|in)\\s*${location}(?=\\s*(?:,|;|\\.|$|(?:on|at)\\s+\\d|return\\b))`, 'i'));
   if (pickup) facts.pickup = pickup[1];
+  const dropoff = text.match(new RegExp(`(?:return|drop(?:\\s*off)?)\\s+(?:to|at|in)\\s*${location}(?=\\s*(?:,|;|\\.|$|(?:on|at)\\s+\\d))`, 'i'));
+  if (dropoff) facts.return = dropoff[1];
   const destination = text.match(/\b(?:to|in)\s+(Switzerland|Austria|Zurich|Zürich|Berlin|Munich)\b/i);
   if (destination) facts.destination = destination[1];
   const dates = text.match(/\b\d{4}-\d{2}-\d{2}\b/g);
   if (dates?.length) facts.pickupDate = dates[0];
   if (dates?.length > 1) facts.returnDate = dates[1];
+  const times = text.match(/\b(?:[01]\d|2[0-3]):[0-5]\d\b/g);
+  if (times?.length) facts.pickupTime = times[0];
+  if (times?.length > 1) facts.returnTime = times[1];
   return cleanFacts(facts);
 }
 

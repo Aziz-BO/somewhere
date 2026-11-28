@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { memoryFrom, replaceEntry, confirmAge, choiceSignal, threeMatches, extractLocal, mismatches, ageOn, swapCandidate, respondSwap, cleanFacts } from '../public/context.js';
+import { memoryFrom, replaceEntry, confirmAge, choiceSignal, threeMatches, extractLocal, mismatches, ageOn, swapCandidate, respondSwap, cleanFacts, missingTripFields, intakePrompt } from '../public/context.js';
 const at = '2026-11-28T12:00:00.000Z';
 const offer = (id, seats, bags, price) => ({ offer_id: id, passengers_count: seats, bags_count: bags, body_style: 'Estate', transmission_type: 'automatic', price_total: { display_amount: { value: price } }, price_per_day: { display_amount: { value: price / 2, currency_code: 'EUR' } } });
 test('editing replaces old evidence and deleted facts, without duplicating history', () => {
@@ -43,6 +43,16 @@ test('basic extraction is explicit, respects negation and does not invent a fami
   assert.deepEqual(extractLocal('No child seat. An automatic please.'), { automatic: true, childSeat: false });
   assert.deepEqual(extractLocal('Two people, one bag.'), { passengers: 2, bags: 1 });
   assert.deepEqual(extractLocal('A family hike in Switzerland.'), { destination: 'Switzerland' });
+});
+test('intake only asks for missing quote essentials and changes the muted example', () => {
+  const empty = intakePrompt({});
+  assert.deepEqual(missingTripFields({}), ['pickup', 'return', 'pickupDate', 'pickupTime', 'returnDate', 'returnTime']);
+  assert.match(empty.question, /pick up and return/i);
+  assert.match(empty.example, /city or airport/i);
+  const returnOnly = intakePrompt({ pickup: 'Berlin Airport', pickupDate: '2026-12-05', pickupTime: '09:00', returnDate: '2026-12-07', returnTime: '17:00' });
+  assert.deepEqual(returnOnly.missing, ['return']);
+  assert.match(returnOnly.question, /return it/i);
+  assert.doesNotMatch(returnOnly.example, /start on/i);
 });
 test('reservation mismatch checks capacity and requested extras', () => {
   const r = { offer: offer('a', 4, 2, 80), trip: { childSeat: false } };

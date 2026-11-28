@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateTrip, rankOffers, decodeMcp, validateConfirmation } from '../trip.mjs';
 
-const trip = { pickup: 'Munich Airport', pickupDate: '2026-12-05', returnDate: '2026-12-07', passengers: 3, bags: 2, age: 25 };
+const trip = { pickup: 'Munich Airport', return: 'Munich Airport', pickupDate: '2026-12-05', returnDate: '2026-12-07', passengers: 3, bags: 2, age: 25 };
 test('trip validation rejects impossible dates, reversed dates and invalid capacity', () => {
+  assert.throws(() => validateTrip({ ...trip, return: '' }), /pickup and return/);
   assert.throws(() => validateTrip({ ...trip, pickupDate: '2026-02-30' }), /valid trip dates/);
   assert.throws(() => validateTrip({ ...trip, returnDate: '2026-12-04' }), /after pickup/);
   assert.throws(() => validateTrip({ ...trip, passengers: -1 }), /passengers/);

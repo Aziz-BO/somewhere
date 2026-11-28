@@ -1,7 +1,7 @@
 export function validateTrip(input) {
   const trip = {
     pickup: String(input.pickup || '').trim(),
-    return: String(input.return || input.pickup || '').trim(),
+    return: String(input.return || '').trim(),
     pickupDate: input.pickupDate,
     returnDate: input.returnDate,
     pickupTime: input.pickupTime || '10:00',
@@ -12,7 +12,7 @@ export function validateTrip(input) {
     automatic: input.automatic === true,
     electric: input.electric === true,
   };
-  if (!trip.pickup || trip.pickup.length > 200 || trip.return.length > 200) throw new Error('Choose a pickup location.');
+  if (!trip.pickup || !trip.return || trip.pickup.length > 200 || trip.return.length > 200) throw new Error('Choose pickup and return locations.');
   for (const date of [trip.pickupDate, trip.returnDate]) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) throw new Error('Choose valid trip dates.');
   }
