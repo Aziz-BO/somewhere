@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { validateTrip, rankOffers, decodeMcp, validateConfirmation } from '../trip.mjs';
+
+const trip = { pickup: 'Munich Airport', pickupDate: '2026-12-05', returnDate: '2026-12-07', passengers: 3, bags: 2, age: 25 };
+test('trip validation rejects impossible dates, reversed dates and invalid capacity', () => {
+  assert.throws(() => validateTrip({ ...trip, pickupDate: '2026-02-30' }), /valid trip dates/);
+  assert.throws(() => validateTrip({ ...trip, returnDate: '2026-12-04' }), /after pickup/);
+  assert.throws(() => validateTrip({ ...trip, passengers: -1 }), /passengers/);
+  assert.throws(() => validateTrip({ ...trip, age: 'hello' }), /age/);
+  assert.equal(validateTrip(trip).pickupTime, '10:00');
+});
+test('recommendation excludes vehicles that cannot fit the group or bags', () => {
+  const offer = (id, people, bags, price, transmission = 'automatic') => ({ offer_id: id, passengers_count: people, bags_count: bags, transmission_type: transmission, price_total: { display_amount: { value: price } } });
+  const offers = [offer('too-small', 2, 2, 10), offer('no-space', 5, 1, 15), offer('expensive', 5, 3, 90), offer('match', 5, 2, 55), offer('manual', 5, 2, 40, 'manual')];
+  assert.deepEqual(rankOffers(offers, { ...trip, automatic: true }).map(o => o.offer_id), ['match', 'expensive']);
+});
+test('MCP structured and text payloads decode; application errors never look successful', () => {
+  assert.deepEqual(decodeMcp({ result: { structuredContent: { offers: [] } } }), { offers: [] });
+  assert.deepEqual(decodeMcp({ result: { content: [{ type: 'text', text: '{"offers":[]}' }] } }), { offers: [] });
+  assert.throws(() => decodeMcp({ error: { message: 'Expired offer' } }), /Expired offer/);
+  assert.throws(() => decodeMcp({ result: { isError: true, content: [{ type: 'text', text: 'Unavailable' }] } }), /Unavailable/);
+});
+const summary = { total_price: '53.98 EUR', missing_driver_fields: [], terms: [
+  { consent_id: 'terms', required: true },
+  { consent_id: 'sms', type: 'text_message_v2' },
+  { consent_id: 'no-sms', type: 'no_text_message' },
+  { consent_id: 'statement', confirmation: 'none' },
+] };
+const confirm = { confirmed: true, price: '53.98 EUR', consents: ['terms', 'no-sms'] };
+test('confirmation requires explicit intent, exact reviewed price and required consents', () => {
+  assert.doesNotThrow(() => validateConfirmation(summary, confirm));
+  assert.throws(() => validateConfirmation(summary, { ...confirm, confirmed: false }), /exact price/);
+  assert.throws(() => validateConfirmation(summary, { ...confirm, price: '50 EUR' }), /exact price/);
+  assert.throws(() => validateConfirmation(summary, { ...confirm, consents: [] }), /required terms/);
+  assert.throws(() => validateConfirmation(summary, { ...confirm, consents: ['terms', 'sms', 'no-sms'] }), /one messaging/);
+  assert.throws(() => validateConfirmation(summary, { ...confirm, consents: ['terms', 'invented'] }), /Invalid consent/);
+  assert.throws(() => validateConfirmation({ ...summary, missing_driver_fields: ['email'] }, confirm), /driver details/);
+});
+test('unsupported payment guarantees block confirmation', () => {
+  assert.throws(() => validateConfirmation({ ...summary, payment_required_at_booking: true, payment_method_on_profile: false }, confirm), /payment method/);
+});

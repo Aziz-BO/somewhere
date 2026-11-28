@@ -1,0 +1,211 @@
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { validateTrip, rankOffers, decodeMcp, validateConfirmation } from './trip.mjs';
+
+const root = fileURLToPath(new URL('.', import.meta.url));
+try {
+  const env = await readFile(`${root}.env`, 'utf8');
+  for (const line of env.split('\n')) {
+    const match = line.match(/^([A-Z_]+)=(.*)$/);
+    if (match && !process.env[match[1]]) process.env[match[1]] = match[2].trim().replace(/^['"]|['"]$/g, '');
+  }
+} catch (error) { if (error.code !== 'ENOENT') throw error; }
+const MCP_URL = 'https://hackatum26-mcp-stage.goorange.sixt.com/customer/mcp';
+const sessions = new Map();
+const MAX_AGE = 55 * 60 * 1000;
+let rpcId = 0;
+let mcpQueue = Promise.resolve();
+let lastMcpStart = 0;
+
+async function mcp(name, args) {
+  const turn = mcpQueue.then(async () => {
+    const delay = Math.max(0, 1100 - (Date.now() - lastMcpStart));
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    lastMcpStart = Date.now();
+  });
+  mcpQueue = turn.catch(() => {});
+  await turn;
+  const response = await fetch(MCP_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method: 'tools/call', params: { name, arguments: { ...args, language: 'en' } } }),
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!response.ok) throw new Error(`SIXT is temporarily unavailable (${response.status}). Please try again.`);
+  return decodeMcp(await response.json());
+}
+
+function sessionFor(req, res) {
+  const cookie = req.headers.cookie?.match(/(?:^|;\s*)somewhere=([a-f0-9]{48})(?:;|$)/)?.[1];
+  if (cookie && sessions.has(cookie)) {
+    const session = sessions.get(cookie);
+    if (Date.now() - session.created < MAX_AGE) return session;
+    sessions.delete(cookie);
+  }
+  const id = randomBytes(24).toString('hex');
+  const session = { created: Date.now(), requests: [], busy: false };
+  sessions.set(id, session);
+  res.setHeader('Set-Cookie', `somewhere=${id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=3300`);
+  return session;
+}
+setInterval(() => {
+  for (const [id, s] of sessions) if (Date.now() - s.created > MAX_AGE) sessions.delete(id);
+}, 60000).unref();
+
+function need(value, message) { if (!value) throw new Error(message); return value; }
+async function readBody(req) {
+  let body = '';
+  for await (const chunk of req) {
+    body += chunk;
+    if (body.length > 20000) throw new Error('The request is too large.');
+  }
+  try { return JSON.parse(body || '{}'); } catch { throw new Error('Invalid request.'); }
+}
+
+async function route(path, data, s) {
+  if (path === '/api/interpret') {
+    need(typeof data.text === 'string' && data.text.length < 2000, 'Describe your trip in a short sentence.');
+    if (!process.env.LLM_GW_API_KEY) return { available: false };
+    const response = await fetch('https://llm.orange.sixt.com/v1/chat/completions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.LLM_GW_API_KEY}` },
+      body: JSON.stringify({ model: process.env.LLM_MODEL || 'claude-haiku-5.5', temperature: 0, max_tokens: 500,
+        messages: [
+          { role: 'system', content: `Extract rental trip details as JSON only. Today is ${new Date().toISOString().slice(0, 10)}. Allowed keys: pickup (pickup city/airport, never infer it from trip destination), return, pickupDate (YYYY-MM-DD), returnDate, passengers (integer), bags (integer), age (integer), automatic (boolean), electric (boolean). Include only details stated or unambiguously implied. Do not invent dates, ages, locations or people. No explanations. The user will review the fields before search.` },
+          { role: 'user', content: data.text },
+        ] }), signal: AbortSignal.timeout(60000),
+    });
+    if (!response.ok) return { available: false, reason: 'The trip assistant is unavailable. You can still enter your trip below.' };
+    const json = await response.json();
+    try {
+      const extracted = JSON.parse(json.choices[0].message.content.replace(/^```(?:json)?\s*|\s*```$/g, ''));
+      return { available: true, trip: Object.fromEntries(Object.entries(extracted).filter(([key]) => ['pickup', 'return', 'pickupDate', 'returnDate', 'passengers', 'bags', 'age', 'automatic', 'electric'].includes(key))) };
+    } catch { return { available: false }; }
+  }
+  if (path === '/api/locations') {
+    need(typeof data.query === 'string' && data.query.length > 1 && data.query.length < 200, 'Enter a city or airport.');
+    const result = await mcp('SuggestLocations', { query: data.query, vehicle_type: 1 });
+    s.suggestions = result.suggestions || [];
+    return result;
+  }
+  if (path === '/api/location') {
+    need(typeof data.id === 'string' && (s.suggestions?.some(item => item.location?.location_id === data.id) || s.branchChoices?.some(item => (item.location || item).location_id === data.id)), 'Search for a location first.');
+    const result = await mcp('SelectLocation', { location_id: data.id, vehicle_type: 1 });
+    if (result.is_branch && result.location_selection_id) s.location = result;
+    else s.branchChoices = result.branches || result.locations || result.suggestions || [];
+    return result;
+  }
+  if (path === '/api/search') {
+    const trip = validateTrip(data);
+    const location = need(s.location, 'Choose a SIXT pickup branch first.');
+    const result = await mcp('GetOffers', {
+      pickup_location_selection_id: location.location_selection_id,
+      return_location_selection_id: location.location_selection_id,
+      pickup_date: trip.pickupDate, return_date: trip.returnDate,
+      pickup_time: trip.pickupTime, return_time: trip.returnTime,
+      min_passengers_count: trip.passengers, min_bags_count: trip.bags, driver_age: trip.age,
+      ...(trip.automatic ? { transmission_type: 'automatic' } : {}),
+      ...(trip.electric ? { show_electric_only: true } : {}), show_cheapest_only: true,
+    });
+    s.trip = trip; s.search = result; s.booking = undefined; s.summary = undefined; s.confirmation = undefined;
+    return { ...result, offers: rankOffers(result.offers || [], trip), location };
+  }
+  if (path === '/api/draft') {
+    if (s.booking && s.selectedOffer === data.offerId) {
+      s.mileage = await mcp('GetMileagePlans', bookingArgs(s));
+      return { booking: s.booking, mileage: s.mileage };
+    }
+    const offer = need(s.search?.offers?.find(item => item.offer_id === data.offerId), 'This offer has expired. Search again.');
+    s.booking = await mcp('CreateBooking', { offer_id: offer.offer_id, offer_matrix_id: s.search.offer_matrix_id, currency: offer.price_total.display_amount.currency_code });
+    s.selectedOffer = data.offerId; s.summary = undefined; s.protection = undefined; s.extras = undefined; s.confirmation = undefined;
+    need(s.booking.booking_id, 'SIXT did not create a draft. Search again.');
+    s.mileage = await mcp('GetMileagePlans', bookingArgs(s));
+    return { booking: s.booking, mileage: s.mileage };
+  }
+  if (path === '/api/mileage') {
+    need(s.booking, 'Choose a car first.');
+    if (!s.mileage?.auto_selected) {
+      need(s.mileage?.plans?.some(p => p.plan_number === data.plan) || s.mileage?.mileage_plans?.some(p => p.plan_number === data.plan), 'Choose an available mileage plan.');
+      await mcp('ConfigureMileagePlan', { ...bookingArgs(s), plan_number: String(data.plan) });
+    }
+    s.summary = undefined;
+    s.protection = await mcp('GetProtectionPackages', bookingArgs(s));
+    return s.protection;
+  }
+  if (path === '/api/protection') {
+    need(s.protection, 'Review protection first.');
+    need(s.protection.packages?.some(p => p.id === data.packageId), 'Choose an available protection option.');
+    await mcp('ConfigureAddOns', { ...bookingArgs(s), packages: [data.packageId] });
+    s.summary = undefined;
+    s.extras = await mcp('GetAddOns', bookingArgs(s));
+    return s.extras;
+  }
+  if (path === '/api/extras') {
+    need(s.extras, 'Review the rental options first.');
+    const available = s.extras.addons || s.extras.add_ons || [];
+    need(Array.isArray(data.codes) && data.codes.every(code => available.some(a => a.charge_code === code)), 'Choose available extras.');
+    const product_options = available.map(a => ({ charge_code: a.charge_code, quantity: data.codes.includes(a.charge_code) ? 1 : 0 }));
+    const result = product_options.length ? await mcp('ConfigureAddOns', { ...bookingArgs(s), product_options }) : s.booking;
+    s.summary = undefined;
+    return result;
+  }
+  if (path === '/api/driver') {
+    need(s.extras, 'Review the rental options first.');
+    const driver = Object.fromEntries(['first_name', 'last_name', 'email', 'phone_number', 'date_of_birth', 'street', 'city', 'zip_code', 'country_code', 'tax_id', 'company'].filter(key => data[key]).map(key => [key, String(data[key]).slice(0, 200)]));
+    const result = await mcp('ConfigureDriver', { ...bookingArgs(s), ...driver });
+    if (result.missing_driver_fields?.length) return { driver: result };
+    s.summary = await mcp('GetBookingSummary', bookingArgs(s));
+    return { driver: result, summary: s.summary };
+  }
+  if (path === '/api/confirm') {
+    if (s.confirmation) return s.confirmation;
+    validateConfirmation(s.summary, data);
+    const result = await mcp('ConfirmBooking', { ...bookingArgs(s), confirmed: true, agreed_total_price: s.summary.total_price, consent_ids: data.consents });
+    need(result.reservation_id || result.reservation_number || result.confirmation_number, result.message || 'SIXT did not confirm this reservation. Review the rental again.');
+    s.confirmation = result;
+    return s.confirmation;
+  }
+  throw new Error('Unknown action.');
+}
+function bookingArgs(s) {
+  return { booking_id: need(s.booking?.booking_id, 'Choose a car first.'), currency: s.booking.currency || 'EUR' };
+}
+
+const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/icon.svg': ['icon.svg', 'image/svg+xml'] };
+const server = http.createServer(async (req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' https://www.sixt.com; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+  const path = new URL(req.url, 'http://localhost').pathname;
+  try {
+    if (req.method === 'GET' && path === '/api/health') {
+      res.setHeader('Content-Type', 'application/json');
+      return res.end(JSON.stringify({ ok: true, ai: Boolean(process.env.LLM_GW_API_KEY), environment: 'SIXT stage' }));
+    }
+    if (req.method === 'GET' && files[path]) {
+      const [file, type] = files[path];
+      res.setHeader('Content-Type', `${type}; charset=utf-8`);
+      return res.end(await readFile(`${root}public/${file}`));
+    }
+    if (req.method !== 'POST' || !path.startsWith('/api/')) { res.statusCode = 404; return res.end('Not found'); }
+    if (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) { res.statusCode = 403; return res.end('Forbidden'); }
+    const s = sessionFor(req, res);
+    s.requests = s.requests.filter(t => Date.now() - t < 60000);
+    if (s.requests.length >= 25) { res.statusCode = 429; throw new Error('A lot of requests at once. Please wait a minute.'); }
+    if (s.busy) { res.statusCode = 409; throw new Error('Please wait for the current step to finish.'); }
+    s.requests.push(Date.now()); s.busy = true;
+    try {
+      const result = await route(path, await readBody(req), s);
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(result));
+    } finally { s.busy = false; }
+  } catch (error) {
+    res.statusCode = res.statusCode >= 400 ? res.statusCode : 400;
+    res.setHeader('Content-Type', 'application/json');
+    const message = ['TimeoutError', 'AbortError'].includes(error.name) ? 'SIXT took too long to respond. Please try again.' : error.message === 'fetch failed' ? 'Cannot reach SIXT right now. Check your connection and try again.' : error.message;
+    res.end(JSON.stringify({ error: message }));
+  }
+});
+server.listen(Number(process.env.PORT || 3000), '0.0.0.0', () => console.log(`Somewhere is running at http://localhost:${process.env.PORT || 3000}`));
