@@ -8,7 +8,7 @@ export function validateTrip(input) {
     returnTime: input.returnTime || '10:00',
     passengers: Number(input.passengers || 1),
     bags: Number(input.bags || 0),
-    age: Number(input.age || 25),
+    age: Number(input.age ?? 18),
     automatic: input.automatic === true,
     electric: input.electric === true,
   };
