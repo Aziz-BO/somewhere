@@ -1,5 +1,8 @@
 // Shared, deterministic memory. Events contain evidence, never guesses about identity or wealth.
 export const FACT_KEYS = ['pickup', 'return', 'destination', 'pickupDate', 'returnDate', 'pickupTime', 'returnTime', 'driverAge', 'passengers', 'bags', 'automatic', 'manual', 'electric', 'vehicleCategory', 'vehicleMake', 'childSeat', 'seatType', 'additionalDriver', 'crossBorder', 'snowChains', 'winterTires', 'mileage', 'protection', 'extraRequests'];
+// Rental route, dates, capacity and age belong to one active rental only. These
+// are the explicit preferences that may carry into a later rental.
+export const PREFERENCE_FACT_KEYS = ['automatic', 'manual', 'electric', 'vehicleCategory', 'vehicleMake', 'childSeat', 'seatType', 'additionalDriver', 'crossBorder', 'snowChains', 'winterTires', 'mileage', 'protection', 'extraRequests'];
 const MAKE_LABELS = ['BMW', 'Audi', 'Volkswagen', 'VW', 'Mercedes-Benz', 'Mercedes', 'Peugeot', 'Skoda', 'Škoda', 'Citroën', 'Citroen', 'Renault', 'Fiat', 'Opel', 'Ford', 'Hyundai', 'Kia', 'Toyota', 'Nissan', 'Mazda', 'Volvo', 'Tesla', 'Porsche', 'Cupra', 'Land Rover', 'Range Rover', 'Jaguar', 'Jeep', 'MG', 'Dacia', 'Honda', 'Suzuki'];
 const makeToken = value => String(value || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const MAKE_ALIASES = { vw: 'volkswagen', mercedes: 'mercedes benz', 'range rover': 'land rover' };
@@ -29,6 +32,7 @@ export const VEHICLE_CATEGORIES = {
 };
 export const PROTECTION_NAMES = { none: 'no extra protection', basic: 'basic protection', smart: 'smart protection', 'all-inclusive': 'all inclusive protection' };
 export const EXTRA_ALIASES = {
+  wifi: /\b(?:wi-?fi|wireless internet|internet access)\b/i,
   gps: /\b(?:gps|sat[ -]?nav|navigation)\b/i,
   'roadside assistance': /\b(?:roadside (?:assistance|help|protection)|roadside)\b/i,
   'ski rack': /\bski (?:rack|carrier)\b/i,
@@ -124,20 +128,54 @@ export function cleanFacts(input = {}) {
   return result;
 }
 
+export function preferenceFacts(input = {}) {
+  const facts = cleanFacts(input);
+  return Object.fromEntries(Object.entries(facts).filter(([key]) => PREFERENCE_FACT_KEYS.includes(key)));
+}
+
 export function memoryFrom(events, today = new Date().toISOString().slice(0, 10)) {
   const facts = {}, evidence = {}, preferences = {};
   let age = { min: 0, max: 99 };
+  // A preference becomes a future default only after the customer validates it
+  // on two distinct rentals. One validated rental is useful evidence, but not
+  // enough to silently constrain the next search.
+  const validatedTrips = new Map();
   for (const event of events) {
-    for (const [key, value] of Object.entries(cleanFacts(event.facts))) {
-      facts[key] = key === 'extraRequests' ? { ...facts[key], ...value } : value;
-      evidence[key] = { source: event.kind, at: event.at, id: event.id };
-    }
+    if (event.kind === 'validated-preference') validatedTrips.set(event.tripId || event.id, event);
     if (event.kind === 'choice') {
       Object.assign(preferences, event.preference);
     }
     if (event.kind === 'age') {
       // Upper bounds expire the next day: the customer's birthday may be tomorrow.
       if (event.yes || event.at?.slice(0, 10) === today) age = confirmAge(age, event.threshold, event.yes);
+    }
+  }
+  const samples = new Map();
+  const addSample = (key, value, event) => {
+    const encoded = JSON.stringify(value);
+    if (!samples.has(key)) samples.set(key, new Map());
+    const values = samples.get(key);
+    const sample = values.get(encoded) || { count: 0, value, event };
+    sample.count += 1; sample.event = event;
+    values.set(encoded, sample);
+  };
+  for (const event of validatedTrips.values()) {
+    for (const [key, value] of Object.entries(preferenceFacts(event.facts))) {
+      if (key === 'extraRequests') {
+        for (const [name, enabled] of Object.entries(value)) addSample(`extraRequests.${name}`, enabled, event);
+      } else addSample(key, value, event);
+    }
+  }
+  for (const [key, values] of samples) {
+    const confirmed = [...values.values()].filter(sample => sample.count >= 2).at(-1);
+    if (!confirmed) continue;
+    if (key.startsWith('extraRequests.')) {
+      const name = key.slice('extraRequests.'.length);
+      facts.extraRequests = { ...facts.extraRequests, [name]: confirmed.value };
+      evidence[`extraRequests.${name}`] = { source: 'validated-preference', at: confirmed.event.at, id: confirmed.event.id };
+    } else {
+      facts[key] = confirmed.value;
+      evidence[key] = { source: 'validated-preference', at: confirmed.event.at, id: confirmed.event.id };
     }
   }
   return { facts, evidence, preferences, age };

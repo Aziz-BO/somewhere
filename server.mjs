@@ -212,7 +212,7 @@ function bookingArgs(s) {
   return { booking_id: need(s.booking?.booking_id, 'Choose a car first.'), currency: s.booking.currency || 'EUR' };
 }
 
-const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/context.js': ['context.js', 'text/javascript'], '/storage.js': ['storage.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/icon.svg': ['icon.svg', 'image/svg+xml'] };
+const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/auth.js': ['auth.js', 'text/javascript'], '/context.js': ['context.js', 'text/javascript'], '/storage.js': ['storage.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/icon.svg': ['icon.svg', 'image/svg+xml'] };
 const server = http.createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');

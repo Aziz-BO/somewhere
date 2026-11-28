@@ -3,11 +3,17 @@ import assert from 'node:assert/strict';
 import { memoryFrom, replaceEntry, confirmAge, choiceSignal, threeMatches, extractLocal, mismatches, ageOn, swapCandidate, respondSwap, cleanFacts, missingTripFields, intakePrompt, withReturnStation } from '../public/context.js';
 const at = '2026-11-28T12:00:00.000Z';
 const offer = (id, seats, bags, price) => ({ offer_id: id, passengers_count: seats, bags_count: bags, body_style: 'Estate', transmission_type: 'automatic', price_total: { display_amount: { value: price } }, price_per_day: { display_amount: { value: price / 2, currency_code: 'EUR' } } });
-test('editing replaces old evidence and deleted facts, without duplicating history', () => {
+test('only repeated validated preferences enter future context', () => {
   const events = [{ id: 'a', kind: 'text', at, text: 'four people and a child seat', facts: { passengers: 4, childSeat: true } }];
   const edited = replaceEntry(events, { id: 'a', kind: 'text', at, text: 'two people', facts: { passengers: 2 } });
   assert.equal(edited.length, 1);
-  assert.deepEqual(memoryFrom(edited).facts, { passengers: 2 });
+  assert.deepEqual(memoryFrom(events).facts, {});
+  assert.deepEqual(memoryFrom(edited).facts, {});
+  const validated = [
+    { id: 'v1', kind: 'validated-preference', tripId: 'trip-1', at, facts: { childSeat: true, pickup: 'Munich Airport' } },
+    { id: 'v2', kind: 'validated-preference', tripId: 'trip-2', at, facts: { childSeat: true } },
+  ];
+  assert.deepEqual(memoryFrom(validated).facts, { childSeat: true });
   assert.deepEqual(memoryFrom([]).facts, {});
 });
 test('choice signals never establish wealth, family or age', () => {
@@ -77,8 +83,20 @@ test('named add-on prompts update one option while keeping the others', () => {
   const removal = extractLocal('Turn off GPS.');
   assert.deepEqual(additions.extraRequests, { gps: true, 'roadside assistance': true });
   assert.deepEqual(removal.extraRequests, { gps: false });
-  const events = [additions, removal].map(facts => ({ kind: 'text', facts, at }));
-  assert.deepEqual(memoryFrom(events).facts.extraRequests, { gps: false, 'roadside assistance': true });
+  const events = [
+    { id: 'a', kind: 'validated-preference', tripId: 'trip-a', facts: additions, at },
+    { id: 'b', kind: 'validated-preference', tripId: 'trip-b', facts: additions, at },
+    { id: 'c', kind: 'validated-preference', tripId: 'trip-c', facts: removal, at },
+  ];
+  assert.deepEqual(memoryFrom(events).facts.extraRequests, { gps: true, 'roadside assistance': true });
+});
+test('wifi is retained as an explicit add-on preference while routes and dates are not', () => {
+  const events = [
+    { id: 'w1', kind: 'validated-preference', tripId: 'trip-1', at, facts: { pickup: 'Munich Airport', pickupDate: '2026-12-05', returnDate: '2026-12-07', extraRequests: { wifi: true } } },
+    { id: 'w2', kind: 'validated-preference', tripId: 'trip-2', at, facts: { extraRequests: { wifi: true } } },
+  ];
+  assert.deepEqual(memoryFrom(events).facts, { extraRequests: { wifi: true } });
+  assert.deepEqual(extractLocal('Please add Wi-Fi.'), { extraRequests: { wifi: true } });
 });
 test('a make request is extracted and can be cleared explicitly', () => {
   assert.deepEqual(extractLocal('I want a bmw with seven seats.'), { passengers: 7, vehicleMake: 'BMW' });
