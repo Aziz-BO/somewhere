@@ -1,6 +1,8 @@
 // Shared, deterministic memory. Events contain evidence, never guesses about identity or wealth.
 export const FACT_KEYS = ['pickup', 'return', 'destination', 'pickupDate', 'returnDate', 'pickupTime', 'returnTime', 'passengers', 'bags', 'automatic', 'electric', 'childSeat', 'seatType', 'additionalDriver', 'crossBorder', 'snowChains'];
-export const TRIP_REQUIREMENTS = ['pickup', 'return', 'pickupDate', 'pickupTime', 'returnDate', 'returnTime'];
+// A rental search needs two places and a day range. Times are intentionally
+// optional in the product and default to the provider's preview time.
+export const TRIP_REQUIREMENTS = ['pickup', 'return', 'pickupDate', 'returnDate'];
 
 export function missingTripFields(trip = {}) {
   return TRIP_REQUIREMENTS.filter(key => !String(trip[key] || '').trim());
@@ -13,21 +15,21 @@ export function intakePrompt(trip = {}) {
   if (!missing.length) return { missing, question: 'Ready for another trip?', example: 'Add anything that helps us find the right car.' };
   const needs = key => missing.includes(key);
   const bothLocations = needs('pickup') && needs('return');
-  const allTiming = ['pickupDate', 'pickupTime', 'returnDate', 'returnTime'].every(needs);
+  const allTiming = ['pickupDate', 'returnDate'].every(needs);
   let locationQuestion = '';
   if (bothLocations) locationQuestion = 'Where should we pick up and return the car';
   else if (needs('pickup')) locationQuestion = 'Where should we pick up the car';
   else if (needs('return')) locationQuestion = 'Where should we return it';
   let timingQuestion = '';
   if (allTiming) timingQuestion = 'when does the rental start and end';
-  else if (needs('pickupDate') || needs('pickupTime')) timingQuestion = 'when should the rental start';
-  else if (needs('returnDate') || needs('returnTime')) timingQuestion = 'when should the rental end';
+  else if (needs('pickupDate')) timingQuestion = 'which day should the rental start';
+  else if (needs('returnDate')) timingQuestion = 'which day should the rental end';
   const question = locationQuestion && timingQuestion ? `${locationQuestion}, and ${timingQuestion}` : locationQuestion || timingQuestion;
   const example = [
     needs('pickup') && 'pick up at [city or airport]',
     needs('return') && 'return to [city or airport]',
-    (needs('pickupDate') || needs('pickupTime')) && 'start on YYYY-MM-DD at HH:MM',
-    (needs('returnDate') || needs('returnTime')) && 'end on YYYY-MM-DD at HH:MM',
+    needs('pickupDate') && 'start on YYYY-MM-DD',
+    needs('returnDate') && 'end on YYYY-MM-DD',
   ].filter(Boolean).join('; ');
   return { missing, question: `${question}?`, example: example ? `For example: ${example}.` : 'Add anything that helps us find the right car.' };
 }
@@ -113,7 +115,7 @@ export function mismatches(reservation, facts) {
 }
 
 // Deliberately limited offline extraction. Never claims to understand arbitrary prose.
-export function extractLocal(text) {
+export function extractLocal(text, today = new Date()) {
   const facts = {}, count = '(\\d+|one|two|three|four|five|six|seven|eight|nine)';
   const numbers = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
   for (const [key, unit] of [['passengers', '(?:people|persons?|passengers?|friends?)'], ['bags', '(?:bags?|suitcases?)']]) {
@@ -128,15 +130,24 @@ export function extractLocal(text) {
   else if (facts.childSeat) facts.seatType = 'child';
   if (/\bbooster seat\b/i.test(text)) { facts.childSeat = !/\b(?:no|without) (?:a )?booster seat\b/i.test(text); if (facts.childSeat) facts.seatType = 'booster'; }
   const location = "([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ .'-]{1,100}?)";
+  const route = text.match(new RegExp(`\\bfrom\\s+${location}\\s+to\\s+${location}(?=\\s*(?:,|;|\\.|$|tomorrow\\b|on\\b|return\\b))`, 'i'));
+  if (route) { facts.pickup = route[1]; facts.return = route[2]; }
   const pickup = text.match(new RegExp(`(?:pickup|pick up|leaving|departing)\\s+(?:at|from|in)\\s*${location}(?=\\s*(?:,|;|\\.|$|(?:on|at)\\s+\\d|return\\b))`, 'i'));
   if (pickup) facts.pickup = pickup[1];
   const dropoff = text.match(new RegExp(`(?:return|drop(?:\\s*off)?)\\s+(?:to|at|in)\\s*${location}(?=\\s*(?:,|;|\\.|$|(?:on|at)\\s+\\d))`, 'i'));
   if (dropoff) facts.return = dropoff[1];
-  const destination = text.match(/\b(?:to|in)\s+(Switzerland|Austria|Zurich|Zürich|Berlin|Munich)\b/i);
+  const destination = !route && text.match(/\b(?:to|in)\s+(Switzerland|Austria|Zurich|Zürich|Berlin|Munich)\b/i);
   if (destination) facts.destination = destination[1];
   const dates = text.match(/\b\d{4}-\d{2}-\d{2}\b/g);
   if (dates?.length) facts.pickupDate = dates[0];
   if (dates?.length > 1) facts.returnDate = dates[1];
+  const relativeDate = days => {
+    const value = new Date(today); value.setHours(12, 0, 0, 0); value.setDate(value.getDate() + days);
+    return value.toISOString().slice(0, 10);
+  };
+  if (/\btomorrow\b/i.test(text)) facts.pickupDate ||= relativeDate(1);
+  const returnInDays = text.match(/\breturn(?:\s+the\s+car)?\s+in\s+(\d+|one|two|three|four|five|six|seven|eight|nine)\s+days?\b/i);
+  if (returnInDays) facts.returnDate = relativeDate(Number(numbers[returnInDays[1].toLowerCase()] || returnInDays[1]));
   const times = text.match(/\b(?:[01]\d|2[0-3]):[0-5]\d\b/g);
   if (times?.length) facts.pickupTime = times[0];
   if (times?.length > 1) facts.returnTime = times[1];

@@ -6,7 +6,7 @@ const escape = (v = '') => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '
 const app = $('#app');
 const photo = 'https://www.sixt.com/fileadmin2/files/global/sideview/user_upload/fleet/png/752x500/vw-id7-stationwagon-grey-2025.png';
 const date = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const defaults = { pickup: '', return: '', pickupDate: '', returnDate: '', pickupTime: '', returnTime: '', passengers: 1, bags: 0, automatic: false, electric: false, childSeat: false, additionalDriver: false, crossBorder: false, snowChains: false };
+const defaults = { pickup: '', return: '', pickupDate: '', returnDate: '', pickupTime: '10:00', returnTime: '10:00', passengers: 1, bags: 0, automatic: false, electric: false, childSeat: false, additionalDriver: false, crossBorder: false, snowChains: false };
 const memory = loadMemory();
 const state = { screen: 'home', index: 0, offers: [], detail: '', ai: false, drawer: '', historyPage: 0, memoryPage: 0, bookingPage: 0, checkoutTab: 'driver', driverPage: 0, driver: {}, consent: [], text: '', compose: '', attachment: null, editId: null, quoteAge: 25, ageConfirmed: false, location: null, branches: [], extrasPage: 0, proposals: {}, demoCustomer: 'you' };
 const labels = { pickup: 'Pickup', return: 'Return', destination: 'Destination', pickupDate: 'Pickup date', returnDate: 'Return date', pickupTime: 'Pickup time', returnTime: 'Return time', passengers: 'People', bags: 'Bags', automatic: 'Automatic', electric: 'Electric only', childSeat: 'Child seat', seatType: 'Seat type', additionalDriver: 'Second driver', crossBorder: 'Cross-border', snowChains: 'Snow chains' };
@@ -22,11 +22,13 @@ const field = (label, name, value, type = 'text', extra = '') => `<label class="
 const icon = (name) => ({ plus: '+', close: '×', down: '⌄', back: '←', next: '→', mic: '●', image: '↥' }[name]);
 function persist() { if (!saveMemory(memory)) toast('Storage is full or unavailable. This visit still works, but changes may not be remembered.'); }
 function addEvent(entry) { memory.events = replaceEntry(memory.events, { id: newId(), at: now(), ...entry }); persist(); }
-function deriveTrip() {
+function resetTrip() { state.trip = { ...defaults }; }
+function updateTrip(facts = {}) { state.trip = { ...state.trip, ...cleanFacts(facts) }; }
+function savedTripSuggestion() {
   const facts = context().facts;
-  state.trip = { ...defaults, ...facts };
+  return missingTripFields(facts).length ? null : facts;
 }
-deriveTrip();
+resetTrip();
 
 async function api(path, data = {}) {
   const response = await fetch(`/api/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
@@ -63,7 +65,11 @@ function render() {
 function step(number) { return `<div class="steps" aria-label="Step ${number} of 3">${[1, 2, 3].map(n => `<i class="${n <= number ? 'active' : ''}"></i>`).join('')}</div>`; }
 function home() {
   const prompt = intakePrompt(state.trip);
-  return `<section class="hero"><div class="hero-copy"><div class="eyebrow">Less rental. More living.</div><h1>Go live<br>a little.</h1><p>${escape(prompt.question)}</p><form id="intent-form" class="trip-composer"><label class="sr-only" for="intent">Tell us about your trip</label><textarea id="intent" name="intent" maxlength="2000" placeholder="${escape(prompt.example)}">${escape(state.text)}</textarea><button class="primary" type="submit">Find my way <span>↗</span></button></form><div class="suggestions"><button data-preset="Two people, one bag. A weekend away.">Weekend away ↗</button><button data-preset="An electric car for a city break.">Go electric ↗</button></div><p class="micro">${missingTripFields(state.trip).length ? 'Share only what is needed for this rental. Add voice or a photo with +' : 'Ready to find your three ways to go.'}</p></div><div class="hero-art" aria-hidden="true"><div class="sun"></div><div class="mountain far"></div><div class="mountain"></div><div class="road"></div><img src="${photo}" alt=""><span>A little further.<br>A lot more possibility.</span></div></section>`;
+  const savedTrip = savedTripSuggestion();
+  const role = state.branchRole === 'return' ? 'return' : 'pickup';
+  const stationChoice = state.branches.length ? `<section class="station-choice" aria-labelledby="station-choice-title"><p class="eyebrow">One quick choice</p><h2 id="station-choice-title">Which SIXT station for ${role === 'pickup' ? 'pickup' : 'return'}?</h2><p>We found a few stations near ${escape(state.trip[role])}. Choose the one that works for your trip.</p><div class="branch-list">${state.branches.slice(state.branchPage * 3, state.branchPage * 3 + 3).map((b, i) => { const l = b.location || b; return `<button class="branch" data-branch="${i + state.branchPage * 3}"><strong>${escape(l.title || l.name || 'SIXT station')}</strong><small>${escape(l.formatted_address || '')}</small></button>`; }).join('')}</div>${pager('branches', state.branchPage, state.branches.length, 3)}</section>` : '';
+  const previousTrip = savedTrip ? `<div class="previous-trip"><span>Last trip: ${escape(savedTrip.pickup)} → ${escape(savedTrip.return)} · ${escape(savedTrip.pickupDate)} — ${escape(savedTrip.returnDate)}</span><button class="link-button" data-action="use-previous-trip">Use these details</button></div>` : '';
+  return `<section class="hero"><div class="hero-copy"><div class="eyebrow">Less rental. More living.</div><h1>Go live<br>a little.</h1><p>${escape(state.branches.length ? `Choose your ${role} station to see your cars.` : prompt.question)}</p><form id="intent-form" class="trip-composer"><label class="sr-only" for="intent">Tell us about your trip</label><textarea id="intent" name="intent" maxlength="2000" placeholder="${escape(prompt.example)}">${escape(state.text)}</textarea><button class="primary" type="submit">Find my way <span>↗</span></button></form>${previousTrip}${stationChoice}<div class="suggestions"><button data-preset="Two people, one bag. A weekend away.">Weekend away ↗</button><button data-preset="An electric car for a city break.">Go electric ↗</button></div><p class="micro">${missingTripFields(state.trip).length ? 'Share only what is needed for this rental. Add voice or a photo with +' : 'Ready to find your three ways to go.'}</p></div><div class="hero-art" aria-hidden="true"><div class="sun"></div><div class="mountain far"></div><div class="mountain"></div><div class="road"></div><img src="${photo}" alt=""><span>A little further.<br>A lot more possibility.</span></div></section>`;
 }
 function tripLine() { return `${escape(state.location?.title || state.trip.pickup)} → ${escape(state.returnLocation?.title || state.trip.return)} · ${escape(state.trip.pickupDate?.slice(5) || '')} — ${escape(state.trip.returnDate?.slice(5) || '')}`; }
 function cars() {
@@ -77,7 +83,7 @@ function details() {
 function tripDetails() {
   if (state.branches.length) return `<h2>Choose your ${state.branchRole === 'return' ? 'return' : 'pickup'} branch.</h2><p class="micro">A city can have several SIXT branches.</p><div class="branch-list">${state.branches.slice(state.branchPage * 3, state.branchPage * 3 + 3).map((b, i) => { const l = b.location || b; return `<button class="branch" data-branch="${i + state.branchPage * 3}"><strong>${escape(l.title || l.name || 'SIXT branch')}</strong><small>${escape(l.formatted_address || '')}</small></button>`; }).join('')}</div>${pager('branches', state.branchPage, state.branches.length, 3)}`;
   const t = state.trip;
-  return `<form id="trip-form" class="compact-form">${field('Pickup branch', 'pickup', t.pickup, 'text', 'required maxlength="200"')}${field('Return branch', 'return', t.return, 'text', 'required maxlength="200"')}<div class="grid">${field('Pick up', 'pickupDate', t.pickupDate, 'date', `required min="${date(new Date())}"`)}${field('Return', 'returnDate', t.returnDate, 'date', `required min="${t.pickupDate || date(new Date())}"`)}${field('Pickup time', 'pickupTime', t.pickupTime, 'time', 'required')}${field('Return time', 'returnTime', t.returnTime, 'time', 'required')}</div><p class="micro">Add the route and time range once. We use it to find a real, available car.${t.destination ? ` Destination: ${escape(t.destination)}.` : ''}</p><button class="secondary full">Update my matches</button></form>`;
+  return `<form id="trip-form" class="compact-form">${field('Pickup branch', 'pickup', t.pickup, 'text', 'required maxlength="200"')}${field('Return branch', 'return', t.return, 'text', 'required maxlength="200"')}<div class="grid">${field('First rental day', 'pickupDate', t.pickupDate, 'date', `required min="${date(new Date())}"`)}${field('Last rental day', 'returnDate', t.returnDate, 'date', `required min="${t.pickupDate || date(new Date())}"`)}</div><p class="micro">The route and day range are enough to find a real, available car. The SIXT preview uses a 10:00 pickup and return time.${t.destination ? ` Destination: ${escape(t.destination)}.` : ''}</p><button class="secondary full">Update my matches</button></form>`;
 }
 function needsDetails() {
   const t = state.trip;
@@ -165,6 +171,26 @@ function modal(title, body, buttons = '<button class="primary full" data-action=
   $('#modal').showModal();
 }
 
+function requiredTripDetails() {
+  const missing = missingTripFields(state.trip);
+  if (!missing.length) return false;
+  const savedTrip = savedTripSuggestion();
+  const labels = {
+    pickup: 'Where will you pick up the car?',
+    return: 'Where will you return the car?',
+    pickupDate: 'First rental day',
+    returnDate: 'Last rental day',
+  };
+  const fields = missing.map(key => {
+    if (key === 'pickup' || key === 'return') return field(labels[key], key, state.trip[key], 'text', 'required maxlength="200"');
+    const minimum = key === 'returnDate' ? state.trip.pickupDate || date(new Date()) : date(new Date());
+    return field(labels[key], key, state.trip[key], 'date', `required min="${minimum}"`);
+  }).join('');
+  const buttons = `${savedTrip ? '<button class="secondary" data-action="use-previous-trip">Use previous details</button>' : ''}<button class="link-button" data-action="close-modal">Back to prompt</button>`;
+  modal('A few details to find your car.', `<p>Share the missing trip details and we’ll show live matches. You only need the pickup, return and rental days.</p><form id="required-trip-form" class="required-trip-form">${fields}<button class="primary orange full">See matching cars <span>→</span></button></form>`, buttons);
+  return true;
+}
+
 async function resolveLocation() {
   const role = state.location && state.locationQuery === state.trip.pickup ? (state.returnLocation && state.returnLocationQuery === state.trip.return ? null : 'return') : 'pickup';
   if (!role) return true;
@@ -175,7 +201,7 @@ async function resolveLocation() {
     if (!await selectBranch(0, false)) return false;
     return resolveLocation();
   }
-  state.detail = 'trip'; state.offers = []; show('cars');
+  state.offers = []; show('home');
   if (!state.branches.length) toast(`No ${role} branch found. Try a nearby airport or city.`);
   return false;
 }
@@ -186,7 +212,7 @@ async function selectBranch(index, continueSearch = true) {
   const data = await api('location', { id: branch.location_id || branch.id, role });
   if (!data.is_branch) {
     state.branches = data.branches || data.locations || data.suggestions || []; state.branchPage = 0; state.branchRole = role;
-    state.detail = 'trip'; show('cars'); return false;
+    state.offers = []; show('home'); return false;
   }
   if (role === 'pickup') { state.location = data; state.locationQuery = state.trip.pickup; }
   else { state.returnLocation = data; state.returnLocationQuery = state.trip.return; }
@@ -219,7 +245,7 @@ async function interpret(text, image) {
   return { facts: fallback, method: 'basic' };
 }
 const asDataURL = blob => new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsDataURL(blob); });
-async function processMessage(text, attachment = null, editId = null) {
+async function processMessage(text, attachment = null, editId = null, startNewTrip = false) {
   if (!text.trim() && !attachment) throw new Error('Add a message, voice note or image first.');
   if (attachment?.kind === 'voice' && !text.trim()) throw new Error('Add or edit the transcript so we can understand your voice note. The recording will stay ready.');
   const prior = editId && memory.events.find(e => e.id === editId);
@@ -233,13 +259,16 @@ async function processMessage(text, attachment = null, editId = null) {
       catch { transientMedia.set(entry.mediaId, attachment.blob); toast('The attachment is available this visit. Browser storage could not save it.'); }
     } else transientMedia.set(entry.mediaId, attachment.blob);
   } else if (prior?.mediaId) { await mediaStore('delete', prior.mediaId).catch(() => {}); transientMedia.delete(prior.mediaId); }
-  addEvent(entry); deriveTrip();
+  addEvent(entry);
+  if (startNewTrip) resetTrip();
+  updateTrip(parsed.facts);
   if (state.locationQuery !== state.trip.pickup) state.location = null;
   if (state.returnLocationQuery !== state.trip.return) state.returnLocation = null;
+  state.branches = [];
   state.text = text; state.compose = ''; state.attachment = null; state.editId = null;
   state.checkingReservation = null; state.requoteNote = '';
   // New travel dates/locations start a new trip. Changed requirements can improve an existing one.
-  const candidate = !['pickup', 'pickupDate', 'returnDate'].some(k => parsed.facts[k] !== undefined) && memory.reservations.find(b => b.customer === 'you' && b.trip.returnDate >= date(new Date()) && mismatches(b, context().facts).length);
+  const candidate = !startNewTrip && !['pickup', 'pickupDate', 'returnDate'].some(k => parsed.facts[k] !== undefined) && memory.reservations.find(b => b.customer === 'you' && b.trip.returnDate >= date(new Date()) && mismatches(b, context().facts).length);
   if (candidate) {
     state.checkingReservation = candidate.id;
     state.trip = { ...state.trip, pickup: candidate.trip.pickup, pickupDate: candidate.trip.pickupDate, returnDate: candidate.trip.returnDate, pickupTime: candidate.trip.pickupTime, returnTime: candidate.trip.returnTime };
@@ -248,10 +277,10 @@ async function processMessage(text, attachment = null, editId = null) {
   if ($('#hub').open) closeHub();
   if (attachment?.kind === 'image') {
     state.reviewImageId = entry.id;
-    modal(parsed.method === 'ai' ? 'Check the journey we read.' : 'Image saved. Add the journey.', `<p>${parsed.method === 'ai' ? 'Review these extracted details before searching. A train arrival is a destination, not a rental pickup.' : 'Image reading needs the SIXT AI gateway key. Your image is saved; enter the pickup, return and time range below.'}</p><form id="image-review"><div class="grid">${field('Rental pickup', 'pickup', parsed.facts.pickup || '', 'text', 'required')}${field('Rental return', 'return', parsed.facts.return || '', 'text', 'required')}${field('Destination', 'destination', parsed.facts.destination || '')}${field('Pickup date', 'pickupDate', parsed.facts.pickupDate || '', 'date', 'required')}${field('Pickup time', 'pickupTime', parsed.facts.pickupTime || '', 'time', 'required')}${field('Rental return date', 'returnDate', parsed.facts.returnDate || '', 'date', 'required')}${field('Return time', 'returnTime', parsed.facts.returnTime || '', 'time', 'required')}</div><button class="primary full">Use these details →</button></form>`, '');
+    modal(parsed.method === 'ai' ? 'Check the journey we read.' : 'Image saved. Add the journey.', `<p>${parsed.method === 'ai' ? 'Review these extracted details before searching. A train arrival is a destination, not a rental pickup.' : 'Image reading needs the SIXT AI gateway key. Add the pickup, return and rental days below.'}</p><form id="image-review"><div class="grid">${field('Rental pickup', 'pickup', parsed.facts.pickup || '', 'text', 'required')}${field('Rental return', 'return', parsed.facts.return || '', 'text', 'required')}${field('First rental day', 'pickupDate', parsed.facts.pickupDate || '', 'date', 'required')}${field('Last rental day', 'returnDate', parsed.facts.returnDate || '', 'date', 'required')}</div>${field('Destination, if useful', 'destination', parsed.facts.destination || '')}<button class="primary full">Use these details →</button></form>`, '');
     return;
   }
-  if (missingTripFields(state.trip).length) { state.text = ''; show('home'); return; }
+  if (requiredTripDetails()) return;
   await search();
   if (parsed.method === 'basic') toast('Basic text matching is active. Check dates, pickup and needs in Details; add the gateway key for richer understanding.');
 }
@@ -343,7 +372,7 @@ async function applyOptions() {
   state.optionsDirty = false;
   const facts = Object.fromEntries(Object.entries(extraKeys).map(([key, code]) => [key, o.codes.includes(code) || (key === 'childSeat' && o.codes.some(c => ['BS', 'BO'].includes(c)))]));
   if (facts.childSeat) facts.seatType = o.codes.includes('BS') ? 'baby' : o.codes.includes('BO') ? 'booster' : 'child';
-  addEvent({ kind: 'manual', facts }); deriveTrip();
+  addEvent({ kind: 'manual', facts }); updateTrip(facts);
   state.summary = null; render(); toast('Rental options saved. The final price will include these choices.');
 }
 async function submitDriver(form) {
@@ -401,7 +430,7 @@ function seedDemo() {
   const large = { ...small, offer_id: 'demo-estate', title: 'Roomy estate', body_style: 'Estate', passengers_count: 5, bags_count: 6, price_total: { display_amount: { value: 120, currency_code: 'EUR' } } };
   memory.reservations.push({ id: newId(), customer: 'you', reference: 'DEMO-A', trip: base, offer: small, price: '80.00 EUR', demo: true, optIn: true }, { id: newId(), customer: 'customer-2', reference: 'DEMO-B', trip: { ...base, passengers: 1, bags: 1 }, offer: large, price: '120.00 EUR', demo: true, optIn: true });
   addEvent({ kind: 'text', text: 'Plans changed: five people, four bags.', facts: { passengers: 5, bags: 4 } });
-  deriveTrip(); state.demoCustomer = 'you'; state.bookingPage = memory.reservations.filter(b => b.customer === 'you').length - 1; renderHub();
+  state.trip = { ...base, passengers: 5, bags: 4 }; state.demoCustomer = 'you'; state.bookingPage = memory.reservations.filter(b => b.customer === 'you').length - 1; renderHub();
 }
 function proposeSwap(id) {
   const booking = memory.reservations.find(b => b.id === id);
@@ -458,6 +487,15 @@ const actions = {
   home: () => { state.checkingReservation = null; state.requoteNote = ''; show('home'); },
   'open-hub': () => openHub(), 'open-bookings': () => openHub('bookings'), 'close-hub': closeHub,
   'close-modal': () => $('#modal').close(),
+  'use-previous-trip': async () => {
+    const savedTrip = savedTripSuggestion();
+    if (!savedTrip) return;
+    const missing = missingTripFields(state.trip);
+    updateTrip(Object.fromEntries(missing.map(key => [key, savedTrip[key]])));
+    state.location = null; state.returnLocation = null; state.branches = [];
+    if ($('#modal').open) $('#modal').close();
+    await busy('Finding your three ways to go', search);
+  },
   'prev-car': () => switchCar(state.index - 1), 'next-car': () => switchCar(state.index + 1),
   'toggle-details': () => { state.detail = state.detail ? '' : 'trip'; render(); },
   'age-info': () => modal('A clear age check.', `<p>These prices were requested for a driver aged ${state.quoteAge}. This is a <strong>quote age, not a verified minimum age for this car</strong>.</p><p>SIXT’s offer feed does not provide that minimum. We ask for your confirmation when you choose, then verify your birth date before the final quote.</p>`),
@@ -481,7 +519,7 @@ const actions = {
     memory.events = []; memory.reservations = []; memory.swaps = []; persist();
     transientMedia.clear(); await mediaStore('clear').catch(() => {});
     state.attachment = null; state.editId = null; state.compose = ''; state.text = ''; state.confirmation = null; state.proposals = {}; state.historyPage = 0; state.memoryPage = 0; state.bookingPage = 0;
-    state.quoteAge = 25; state.ageConfirmed = false; state.driver = {}; state.options = null; state.summary = null; deriveTrip();
+    state.quoteAge = 25; state.ageConfirmed = false; state.driver = {}; state.options = null; state.summary = null; resetTrip();
     $('#modal').close(); closeHub(); show('home'); toast('Your story and saved media have been removed from this device.');
   },
   'seed-demo': seedDemo,
@@ -511,10 +549,10 @@ document.addEventListener('click', async event => {
       const e = memory.events.find(e => e.id === d.delete);
       memory.events = memory.events.filter(e => e.id !== d.delete);
       if (e?.mediaId) { await mediaStore('delete', e.mediaId).catch(() => {}); transientMedia.delete(e.mediaId); }
-      persist(); deriveTrip(); state.historyPage = 0; renderHub(); state.offers = []; show('home');
+      persist(); state.historyPage = 0; renderHub(); state.offers = []; show('home');
     } else if (d.forget) {
       memory.events = memory.events.map(e => { const facts = { ...e.facts }; delete facts[d.forget]; return { ...e, facts }; });
-      persist(); deriveTrip(); state.memoryPage = 0; renderHub(); state.offers = []; show('home');
+      persist(); state.memoryPage = 0; renderHub(); state.offers = []; show('home');
     } else if (d.page) {
       captureOptions();
       const key = { history: 'historyPage', memory: 'memoryPage', bookings: 'bookingPage', branches: 'branchPage', extras: 'extrasPage' }[d.page];
@@ -524,7 +562,7 @@ document.addEventListener('click', async event => {
     else if (d.suggest || d.bookingSuggest) {
       const key = d.suggest || d.key;
       addEvent({ kind: 'suggestion', text: key === 'childSeat' ? 'Add a child seat.' : key === 'crossBorder' ? 'I want to drive across a border.' : 'I want to share the driving.', facts: { [key]: true } });
-      deriveTrip(); openHub('bookings'); toast('Preference saved. Review availability and the new total before any booking change.');
+      updateTrip({ [key]: true }); openHub('bookings'); toast('Preference saved. Review availability and the new total before any booking change.');
     } else if (d.approveProposal) {
       const b = memory.reservations.find(b => b.id === d.approveProposal);
       b.savedProposal = state.proposals[b.id]; delete state.proposals[b.id]; persist(); renderHub();
@@ -539,15 +577,21 @@ document.addEventListener('submit', async event => {
   if (state.busy) return;
   const data = Object.fromEntries(new FormData(form));
   try {
-    if (form.id === 'intent-form') await busy('Finding your three ways to go', () => processMessage(data.intent));
+    if (form.id === 'intent-form') await busy('Finding your three ways to go', () => processMessage(data.intent, null, null, true));
     else if (form.id === 'message-form') await busy('Updating your trip', () => processMessage(data.message, state.attachment, state.editId));
-    else if (form.id === 'trip-form' || form.id === 'needs-form') {
+    else if (form.id === 'required-trip-form') {
+      const facts = cleanFacts(data);
+      const days = { ...state.trip, ...facts };
+      if (days.returnDate <= days.pickupDate) throw new Error('Choose a last rental day after the first rental day.');
+      addEvent({ kind: 'manual', facts }); updateTrip(facts); state.requoteNote = ''; $('#modal').close(); await busy('Finding your three ways to go', search);
+    } else if (form.id === 'trip-form' || form.id === 'needs-form') {
       const facts = cleanFacts(form.id === 'needs-form' ? { ...data, ...Object.fromEntries(['automatic', 'electric', ...Object.keys(extraKeys)].map(k => [k, new FormData(form).has(k)])) } : data);
-      addEvent({ kind: 'manual', facts }); deriveTrip(); state.requoteNote = ''; await busy('Updating your matches', search);
+      addEvent({ kind: 'manual', facts }); updateTrip(facts); state.requoteNote = ''; await busy('Updating your matches', search);
     } else if (form.id === 'image-review') {
       const entry = memory.events.find(e => e.id === state.reviewImageId);
-      if (entry) addEvent({ ...entry, facts: { ...entry.facts, ...cleanFacts(data) }, reviewed: true });
-      deriveTrip(); $('#modal').close(); await busy('Checking cars for your journey', search);
+      const facts = { ...entry?.facts, ...cleanFacts(data) };
+      if (entry) addEvent({ ...entry, facts, reviewed: true });
+      updateTrip(facts); $('#modal').close(); await busy('Checking cars for your journey', search);
     } else if (form.id === 'options-form') await busy('Applying your rental options', applyOptions);
     else if (form.id === 'driver-form') await submitDriver(form);
     else if (form.id === 'confirm-form') await confirmReservation();

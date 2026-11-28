@@ -21,3 +21,6 @@ dialog{color:var(--ink);border:1px solid var(--line);border-radius:26px;backgrou
 @media(min-width:701px){.details{padding-top:18px}.detail-header h1{margin-bottom:10px}.detail-body{padding-top:12px}.detail-body .compact-form{gap:10px}.detail-body .compact-form>.micro{margin:0}}
 @media(max-width:340px) and (min-height:561px){.detail-body #needs-form>.micro{margin:4px 0}}
 .stage:has(.details)>.notice{display:none}
+.required-trip-form{display:grid;gap:12px;margin-top:18px}.required-trip-form .primary{margin-top:4px}
+.station-choice{padding:14px;border:1px solid #9a470f;border-radius:16px;background:#ff781f}.station-choice .eyebrow{font-size:9px}.station-choice h2{font-size:20px;margin:4px 0 6px}.station-choice>p:not(.eyebrow){font-size:12px;line-height:1.4}.station-choice .branch-list{display:grid;gap:7px;margin-top:10px}.station-choice .branch{background:#fffaf6;border-color:#c96525;padding:10px}.station-choice .branch small{font-size:10px}.station-choice .pager{margin-top:4px}.station-choice .pager>span{color:#603419}
+.previous-trip{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border:1px solid #9a470f;border-radius:12px;background:#ff7c27;font-size:11px;line-height:1.35}.previous-trip span{min-width:0}.previous-trip .link-button{min-height:30px;flex-shrink:0;font-size:11px;padding:4px}

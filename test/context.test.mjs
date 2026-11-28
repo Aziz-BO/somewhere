@@ -43,16 +43,17 @@ test('basic extraction is explicit, respects negation and does not invent a fami
   assert.deepEqual(extractLocal('No child seat. An automatic please.'), { automatic: true, childSeat: false });
   assert.deepEqual(extractLocal('Two people, one bag.'), { passengers: 2, bags: 1 });
   assert.deepEqual(extractLocal('A family hike in Switzerland.'), { destination: 'Switzerland' });
+  assert.deepEqual(extractLocal('From Rome to Berlin tomorrow. I will return the car in two days.', new Date('2026-11-28T12:00:00Z')), { pickup: 'Rome', return: 'Berlin', pickupDate: '2026-11-29', returnDate: '2026-11-30' });
 });
 test('intake only asks for missing quote essentials and changes the muted example', () => {
   const empty = intakePrompt({});
-  assert.deepEqual(missingTripFields({}), ['pickup', 'return', 'pickupDate', 'pickupTime', 'returnDate', 'returnTime']);
+  assert.deepEqual(missingTripFields({}), ['pickup', 'return', 'pickupDate', 'returnDate']);
   assert.match(empty.question, /pick up and return/i);
   assert.match(empty.example, /city or airport/i);
-  const returnOnly = intakePrompt({ pickup: 'Berlin Airport', pickupDate: '2026-12-05', pickupTime: '09:00', returnDate: '2026-12-07', returnTime: '17:00' });
+  const returnOnly = intakePrompt({ pickup: 'Berlin Airport', pickupDate: '2026-12-05', returnDate: '2026-12-07' });
   assert.deepEqual(returnOnly.missing, ['return']);
   assert.match(returnOnly.question, /return it/i);
-  assert.doesNotMatch(returnOnly.example, /start on/i);
+  assert.doesNotMatch(returnOnly.example, /rental day/i);
 });
 test('reservation mismatch checks capacity and requested extras', () => {
   const r = { offer: offer('a', 4, 2, 80), trip: { childSeat: false } };
