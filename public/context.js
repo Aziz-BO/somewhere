@@ -1,11 +1,60 @@
 // Shared, deterministic memory. Events contain evidence, never guesses about identity or wealth.
-export const FACT_KEYS = ['pickup', 'return', 'destination', 'pickupDate', 'returnDate', 'pickupTime', 'returnTime', 'passengers', 'bags', 'automatic', 'electric', 'childSeat', 'seatType', 'additionalDriver', 'crossBorder', 'snowChains'];
+export const FACT_KEYS = ['pickup', 'return', 'destination', 'pickupDate', 'returnDate', 'pickupTime', 'returnTime', 'driverAge', 'passengers', 'bags', 'automatic', 'manual', 'electric', 'vehicleCategory', 'vehicleMake', 'childSeat', 'seatType', 'additionalDriver', 'crossBorder', 'snowChains', 'winterTires', 'mileage', 'protection', 'extraRequests'];
+const MAKE_LABELS = ['BMW', 'Audi', 'Volkswagen', 'VW', 'Mercedes-Benz', 'Mercedes', 'Peugeot', 'Skoda', 'Škoda', 'Citroën', 'Citroen', 'Renault', 'Fiat', 'Opel', 'Ford', 'Hyundai', 'Kia', 'Toyota', 'Nissan', 'Mazda', 'Volvo', 'Tesla', 'Porsche', 'Cupra', 'Land Rover', 'Range Rover', 'Jaguar', 'Jeep', 'MG', 'Dacia', 'Honda', 'Suzuki'];
+const makeToken = value => String(value || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const MAKE_ALIASES = { vw: 'volkswagen', mercedes: 'mercedes benz', 'range rover': 'land rover' };
+const makeKey = value => {
+  const token = makeToken(value);
+  return Object.hasOwn(MAKE_ALIASES, token) ? MAKE_ALIASES[token] : token;
+};
+export function offerMatchesMake(offer, make) {
+  if (!make) return true;
+  const key = makeKey(make);
+  const title = makeToken(offer.title);
+  return Boolean(key && [key, ...Object.keys(MAKE_ALIASES).filter(alias => MAKE_ALIASES[alias] === key)]
+    .some(alias => title === alias || title.startsWith(alias + ' ')));
+}
+export function vehicleFamily(offer) {
+  const title = makeToken(offer.title).replace(/\bor similar$/, '').trim();
+  const bmw = title.match(/^bmw ((?:ix|[xiz])\d+|[1-8])(?:\d{2})?\b/);
+  if (bmw) return 'bmw ' + bmw[1];
+  return title.replace(/(?:\s+(?:m sport|sport line|xdrive|quattro|4matic|awd|hybrid))+$/, '') || offer.offer_id;
+}
+export const VEHICLE_CATEGORIES = {
+  suv: ['SUV', 'SMALL_SUV', 'MIDSIZE_SUV', 'SPECIAL_SUV', 'PREMIUM_SUV', 'FULL_SIZE_SUV', 'LUXURY_SUV', 'LARGE_FULL_SIZE_SUV', 'FULL_SIZE_LUXURY_SUV', 'LARGE_LUXURY_SUV'],
+  minivan: ['MINI_VAN', 'VAN'],
+  estate: ['STATION_WAGON', 'SMALL_ESTATE', 'MIDSIZE_ESTATE', 'FULL_SIZE_ESTATE', 'PREMIUM_ESTATE', 'LUXURY_ESTATE'],
+  convertible: ['CONVERTIBLE', 'SPECIAL_CONVERTIBLE', 'SMALL_CONVERTIBLE', 'MIDSIZE_CONVERTIBLE', 'LUXURY_CONVERTIBLE', 'ULTRA_LUXURY_CONVERTIBLE'],
+  hatchback: ['HATCHBACK'],
+};
+export const PROTECTION_NAMES = { none: 'no extra protection', basic: 'basic protection', smart: 'smart protection', 'all-inclusive': 'all inclusive protection' };
+export const EXTRA_ALIASES = {
+  gps: /\b(?:gps|sat[ -]?nav|navigation)\b/i,
+  'roadside assistance': /\b(?:roadside (?:assistance|help|protection)|roadside)\b/i,
+  'ski rack': /\bski (?:rack|carrier)\b/i,
+  'pet travel pass': /\b(?:pet travel pass|pet pass)\b/i,
+  'priority service': /\b(?:priority service|priority pickup)\b/i,
+  'refueling service': /\brefuelling service\b|\brefueling service\b/i,
+  'terminal drop-off service': /\bterminal drop[- ]off(?: service)?\b/i,
+};
+export const extraName = value => String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+export function matchesNamedExtra(request, label) {
+  const alias = EXTRA_ALIASES[request];
+  return Object.hasOwn(EXTRA_ALIASES, request) ? alias.test(label) : extraName(request) === extraName(label);
+}
 // A rental search needs two places and a day range. Times are intentionally
 // optional in the product and default to the provider's preview time.
 export const TRIP_REQUIREMENTS = ['pickup', 'return', 'pickupDate', 'returnDate'];
+export const SAME_STATION = '@pickup';
+// A blank return means round trip. An explicitly different, unnamed station still needs a choice.
+const DIFFERENT_STATION = '@different';
+
+export function withReturnStation(trip) {
+  return trip.pickup && !trip.return ? { ...trip, return: SAME_STATION } : trip;
+}
 
 export function missingTripFields(trip = {}) {
-  return TRIP_REQUIREMENTS.filter(key => !String(trip[key] || '').trim());
+  return TRIP_REQUIREMENTS.filter(key => !String(trip[key] || '').trim() || (key === 'return' && trip.return === DIFFERENT_STATION));
 }
 
 // The next prompt is limited to details needed to produce a real rental quote.
@@ -17,7 +66,7 @@ export function intakePrompt(trip = {}) {
   const bothLocations = needs('pickup') && needs('return');
   const allTiming = ['pickupDate', 'returnDate'].every(needs);
   let locationQuestion = '';
-  if (bothLocations) locationQuestion = 'Where should we pick up and return the car';
+  if (bothLocations) locationQuestion = 'Where should we pick up and return the car (if returning elsewhere)';
   else if (needs('pickup')) locationQuestion = 'Where should we pick up the car';
   else if (needs('return')) locationQuestion = 'Where should we return it';
   let timingQuestion = '';
@@ -27,7 +76,7 @@ export function intakePrompt(trip = {}) {
   const question = locationQuestion && timingQuestion ? `${locationQuestion}, and ${timingQuestion}` : locationQuestion || timingQuestion;
   const example = [
     needs('pickup') && 'pick up at [city or airport]',
-    needs('return') && 'return to [city or airport]',
+    needs('return') && 'return to [a different city or airport, if needed]',
     needs('pickupDate') && 'start on YYYY-MM-DD',
     needs('returnDate') && 'end on YYYY-MM-DD',
   ].filter(Boolean).join('; ');
@@ -40,11 +89,37 @@ export function cleanFacts(input = {}) {
     if (value === undefined) continue;
     if (key === 'seatType') {
       if (['baby', 'child', 'booster'].includes(value)) result[key] = value;
+    } else if (key === 'driverAge') {
+      if (value === '') result[key] = '';
+      else if ((typeof value === 'number' || (typeof value === 'string' && /^\d{1,3}$/.test(value.trim())))
+        && Number.isInteger(Number(value)) && Number(value) >= 0 && Number(value) <= 999) result[key] = Number(value);
     } else if (['passengers', 'bags'].includes(key)) {
-      if (Number.isInteger(Number(value)) && Number(value) >= (key === 'bags' ? 0 : 1) && Number(value) <= (key === 'bags' ? 20 : 9)) result[key] = Number(value);
-    } else if (['automatic', 'electric', 'childSeat', 'additionalDriver', 'crossBorder', 'snowChains'].includes(key)) {
+      if (Number.isInteger(Number(value)) && Number(value) >= (key === 'bags' ? 0 : 1) && Number(value) <= 999) result[key] = Number(value);
+    } else if (['automatic', 'manual', 'electric', 'childSeat', 'additionalDriver', 'crossBorder', 'snowChains', 'winterTires'].includes(key)) {
       if (typeof value === 'boolean') result[key] = value;
-    } else if (typeof value === 'string' && value.length <= 200) result[key] = value;
+    } else if (key === 'vehicleCategory') {
+      if (typeof value === 'string' && (value === '' || Object.hasOwn(VEHICLE_CATEGORIES, value))) result[key] = value;
+    } else if (key === 'vehicleMake') {
+      if (typeof value === 'string' && /^[\p{L}\p{N} .'-]{0,40}$/u.test(value.trim())) result[key] = value.trim();
+    } else if (key === 'mileage') {
+      if (['', 'limited', 'unlimited'].includes(value)) result[key] = value;
+    } else if (key === 'protection') {
+      if (typeof value === 'string' && (value === '' || Object.hasOwn(PROTECTION_NAMES, value))) result[key] = value;
+    } else if (key === 'extraRequests') {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+      const entries = Object.entries(value).filter(([name, enabled]) => typeof enabled === 'boolean' && extraName(name).length >= 3 && name.length <= 80).slice(0, 16);
+      if (entries.length) result[key] = Object.fromEntries(entries.map(([name, enabled]) => {
+        const canonical = Object.keys(EXTRA_ALIASES).find(label => matchesNamedExtra(label, name));
+        return [canonical || extraName(name), enabled];
+      }));
+    } else if (key === 'pickupDate' || key === 'returnDate') {
+      if (validDate(value)) result[key] = value;
+    } else if (key === 'pickupTime' || key === 'returnTime') {
+      if (typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) result[key] = value;
+    } else if (typeof value === 'string' && value.length <= 200) {
+      const text = value.trim();
+      result[key] = key === 'return' && /^(?:the )?same (?:station|place|airport|branch|location)$/i.test(text) ? SAME_STATION : text;
+    }
   }
   return result;
 }
@@ -54,7 +129,7 @@ export function memoryFrom(events, today = new Date().toISOString().slice(0, 10)
   let age = { min: 0, max: 99 };
   for (const event of events) {
     for (const [key, value] of Object.entries(cleanFacts(event.facts))) {
-      facts[key] = value;
+      facts[key] = key === 'extraRequests' ? { ...facts[key], ...value } : value;
       evidence[key] = { source: event.kind, at: event.at, id: event.id };
     }
     if (event.kind === 'choice') {
@@ -91,11 +166,25 @@ export function choiceSignal(offer) {
   };
 }
 
-export function threeMatches(offers, preference = {}) {
-  const unique = [...new Map(offers.map(o => [o.offer_id, o])).values()];
-  if (!unique.length) return [];
+export function threeMatches(offers, preference = {}, make = '') {
   const price = o => Number(o.price_total?.display_amount?.value ?? Infinity);
-  unique.sort((a, b) => price(a) - price(b));
+  const ranked = [...offers].sort((a, b) => price(a) - price(b));
+  const families = new Set();
+  const unique = ranked.filter(offer => {
+    const family = vehicleFamily(offer);
+    if (families.has(family)) return false;
+    families.add(family);
+    return true;
+  });
+  if (!unique.length) return [];
+  if (make) {
+    const preferred = threeMatches(unique.filter(o => offerMatchesMake(o, make)), preference);
+    if (preferred.length === 3) return preferred;
+    const alternatives = unique.filter(o => !offerMatchesMake(o, make));
+    const first = preferred[0];
+    const close = first?.body_style ? alternatives.filter(o => o.body_style === first.body_style) : [];
+    return [...preferred, ...close, ...alternatives.filter(o => !close.includes(o))].slice(0, 3);
+  }
   const selected = [unique[0]];
   const score = o => (o.body_style === preference.category ? 4 : 0) + (o.transmission_type === preference.transmission ? 2 : 0) - (preference.dailyPrice ? Math.abs(Number(o.price_per_day?.display_amount?.value || 0) - preference.dailyPrice) / Math.max(1, preference.dailyPrice) : 0);
   const remaining = () => unique.filter(o => !selected.includes(o));
@@ -114,43 +203,152 @@ export function mismatches(reservation, facts) {
   return reasons;
 }
 
+const weekdays = ['sunday|sonntag', 'monday|montag', 'tuesday|dienstag', 'wednesday|mittwoch', 'thursday|donnerstag', 'friday|freitag', 'saturday|samstag'];
+const months = 'january february march april may june july august september october november december'.split(' ');
+const weekdayPattern = weekdays.join('|');
+const monthPattern = months.join('|');
+const dayFormatter = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit' });
+export const rentalDate = day => dayFormatter.format(day);
+
+function validDate(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+}
+
+function addDays(isoDate, days) {
+  const date = new Date(isoDate + 'T12:00:00Z');
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function calendarDate(phrase, today, anchor) {
+  const value = phrase.toLowerCase();
+  if (/^\d{4}-/.test(value)) return value;
+  if (/^(?:today|heute)$/.test(value)) return today;
+  if (/^(?:tomorrow|morgen)$/.test(value)) return addDays(today, 1);
+  const weekday = weekdays.findIndex(names => names.split('|').includes(value.replace(/^(?:next|nächsten?) /, '')));
+  if (weekday >= 0) {
+    const first = value.includes(' ') ? today : anchor;
+    const days = (weekday - new Date(first + 'T12:00:00Z').getUTCDay() + 7) % 7;
+    return addDays(first, days || (value.includes(' ') ? 7 : 0));
+  }
+  const parts = value.replace(/(\d)(?:st|nd|rd|th)\b/g, '$1').split(/[.\/,\s]+/).filter(Boolean);
+  const wordMonth = parts.findIndex(part => months.includes(part));
+  const [day, month, year] = wordMonth >= 0
+    ? [parts[1 - wordMonth], months.indexOf(parts[wordMonth]) + 1, parts[2]]
+    : value.includes('/') && Number(parts[1]) > 12 ? [parts[1], parts[0], parts[2]] : parts;
+  // Slash dates with two possible month values need clarification.
+  if (wordMonth < 0 && value.includes('/') && Number(day) <= 12 && Number(month) <= 12 && Number(day) !== Number(month)) return '';
+  const prefix = String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+  const yyyy = Number(year) || Number(anchor.slice(0, 4));
+  const full = String(yyyy) + '-' + prefix;
+  return year || full >= anchor ? full : String(yyyy + 1) + '-' + prefix;
+}
+
+const stationName = "([\\p{L}\\p{N}][\\p{L}\\p{N} .’'()-]{1,100}?)";
+const stationEnd = '(?=\\s*(?:[,;.!?]|$|\\d{1,4}[-./:]\\d|\\b(?:' + weekdayPattern +
+  '|next|tomorrow|today|morgen|heute|on|at|by|and|then|return|drop|from|until|through)\\b))';
+
+function extractLocations(text, facts) {
+  const route = text.match(new RegExp('(?:^\\s*from|\\b(?:rent(?:al|ing)?|car)\\b[^.!?;]{0,45}\\bfrom)\\s+' + stationName + '\\s+to\\s+' + stationName + stationEnd, 'iu'));
+  const pickup = text.match(new RegExp('\\b(?:pick(?:ing)?[ -]?up|leaving|departing)(?: (?:it|a car|the car))?\\s+(?:at|from|in)\\s+' + stationName + stationEnd, 'iu'))
+    || text.match(new RegExp('\\brent(?:ing)?\\s+(?:an?\\s+)?(?:[\\w-]+\\s+){0,3}(?:from|at|in)\\s+' + stationName + stationEnd, 'iu'));
+  const dropoff = text.match(new RegExp('\\b(?:return(?:ing)?|drop(?: it| the car)?[ -]?off|(?:bring it )?back)(?: (?:it|the car))?\\s+(?:to|at|in)\\s+' + stationName + stationEnd, 'iu'));
+  if (route) { facts.pickup = route[1]; facts.return = route[2]; }
+  else if (pickup) facts.pickup = pickup[1];
+  if (dropoff && !/\b(?:days?|hours?|weeks?)$/i.test(dropoff[1]) && !/^\d|^(?:today|tomorrow|next)\b/i.test(dropoff[1])) facts.return = dropoff[1];
+  if (/^\s*(?:return|drop off)?\s*(?:to )?(?:the )?same (?:station|place|airport|branch|location)[.!]?\s*$/i.test(text)
+      || /\b(?:return(?: it| the car)? (?:to |at )?|back (?:to |at )?)(?:the )?same (?:station|place|airport|branch|location)\b/i.test(text)) facts.return = SAME_STATION;
+  if (/\b(?:return(?: it| the car)?|drop it off) (?:somewhere else|elsewhere|(?:at|in|to) (?:a )?different (?:station|branch|location|city|airport))\b/i.test(text)) facts.return = DIFFERENT_STATION;
+  const destination = !route && text.match(/\b(?:to|in)\s+(Switzerland|Austria|Zurich|Zürich|Berlin|Munich)\b/i);
+  if (destination && !facts.return?.startsWith(destination[1]) && !facts.pickup?.startsWith(destination[1])) facts.destination = destination[1];
+}
+
+function extractSchedule(text, now, facts) {
+  const today = rentalDate(now);
+  const datePattern = new RegExp('\\b(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[./]\\d{1,2}(?:[./]\\d{4})?(?![./]\\d)|today|tomorrow|heute|morgen|(?:next |nächsten? )?(?:' + weekdayPattern +
+    ')|(?:' + monthPattern + ') \\d{1,2}(?:st|nd|rd|th)?(?:,? \\d{4})?|\\d{1,2}(?:st|nd|rd|th)? (?:' + monthPattern + ')(?: \\d{4})?)\\b', 'gi');
+  const timePattern = /\b(?:(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[ap]m)?|(?:1[0-2]|[1-9])\s*[ap]m|(?:[01]?\d|2[0-3])\s+Uhr)\b/gi;
+  for (const [suffix, matches] of [['Date', text.matchAll(datePattern)], ['Time', text.matchAll(timePattern)]]) {
+    let end = 0;
+    for (const match of matches) {
+      const prefix = text.slice(end, match.index);
+      const role = /\b(?:return|drop(?: it| the car)?[ -]?off|bring it back|back|until|through|end|bis)\b/i.test(prefix) || facts['pickup' + suffix] ? 'return' : 'pickup';
+      if (suffix === 'Date') {
+        const result = calendarDate(match[0], today, role === 'return' ? facts.pickupDate || today : today);
+        if (validDate(result)) facts[role + suffix] = result;
+      } else {
+        const [, hour, minute = '00', part] = match[0].match(/(\d{1,2})(?::(\d{2}))?\s*([ap]m)?/i);
+        const value = part ? Number(hour) % 12 + (part.toLowerCase() === 'pm' ? 12 : 0) : Number(hour);
+        facts[role + suffix] = String(value).padStart(2, '0') + ':' + minute;
+      }
+      end = match.index + match[0].length;
+    }
+  }
+}
+
 // Deliberately limited offline extraction. Never claims to understand arbitrary prose.
 export function extractLocal(text, today = new Date()) {
+  text = text.replace(/’/g, "'");
   const facts = {}, count = '(\\d+|one|two|three|four|five|six|seven|eight|nine)';
+  const age = text.match(/\b(?:(?:the )?driver(?:'s)? age\s*(?:is|:|=)?\s*|driver is (?:aged )?|i am |i'm |i will be |i'll be )(\d{1,3})(?![\d:+/-]|\.\d|\s+(?:of us|people|passengers|seats|bags|days|hours)\b)/i)
+    || text.match(/^\s*(\d{1,3})\s+years?\s+old[.!]?\s*$|\b(\d{1,3})-year-old (?:driver|renter)\b/i);
+  if (age && !/\b(?:at least|over|under)\s*$/i.test(text.slice(0, age.index))) facts.driverAge = Number(age[1] || age[2]);
   const numbers = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
-  for (const [key, unit] of [['passengers', '(?:people|persons?|passengers?|friends?)'], ['bags', '(?:bags?|suitcases?)']]) {
-    const matches = [...text.toLowerCase().matchAll(new RegExp(`${count}\\s+${unit}`, 'g'))];
-    if (matches.length) facts[key] = Number(numbers[matches.at(-1)[1]] || matches.at(-1)[1]);
+  const readCount = value => Number(numbers[value.toLowerCase()] || value);
+  for (const [key, unit] of [['passengers', '(?:people|persons?|passengers?|friends?|seats?|seaters?)'], ['bags', '(?:(?:large|big|small|checked|carry-on) )?(?:bags?|suitcases?)']]) {
+    const match = [...text.matchAll(new RegExp('\\b' + count + '(?:\\s+|-)' + unit + '\\b', 'gi'))].at(-1);
+    if (!match) continue;
+    const prefix = text.slice(0, match.index);
+    const moreThan = /\b(?:more than|over)\s*$/i.test(prefix);
+    const plusDriver = key === 'passengers' && /friends?$/i.test(match[0]) && /\b(?:me and|with)\s*$/i.test(prefix);
+    facts[key] = readCount(match[1]) + Number(moreThan || plusDriver);
   }
-  for (const [key, pattern] of [['automatic', 'automatic'], ['electric', 'electric'], ['childSeat', '(?:baby|child) seat'], ['additionalDriver', '(?:additional|second) driver'], ['snowChains', 'snow chains']]) {
-    if (new RegExp(`\\b${pattern}\\b`, 'i').test(text)) facts[key] = !new RegExp(`(?:no|without|not)\\s+(?:an?\\s+)?${pattern}`, 'i').test(text);
+  const room = text.match(new RegExp('\\b(?:room|space|seats) for\\s+' + count + '\\b', 'i'));
+  if (room && facts.passengers === undefined) facts.passengers = readCount(room[1]);
+  const group = text.match(new RegExp("\\b(?:we(?: are|'re)|(?:party|group|family) of)\\s+" + count + '\\b', 'i'));
+  if (group && facts.passengers === undefined) facts.passengers = readCount(group[1]);
+  const negated = prefix => /\b(?:no|without|not|remove|skip|turn off|disable|deactivate|don't (?:need|want)|won't need)\s+(?:(?:an?|the|any)\s+)?$/i.test(prefix);
+  for (const [key, pattern] of [
+    ['electric', 'electric'], ['childSeat', '(?:baby|child|booster) seats?'], ['additionalDriver', '(?:additional|second|extra) driver'],
+    ['crossBorder', 'cross[- ]border(?: driving)?'], ['snowChains', 'snow chains'], ['winterTires', 'winter (?:tires|tyres|wheels)'],
+  ]) {
+    const match = [...text.matchAll(new RegExp('\\b(?:' + pattern + ')\\b', 'gi'))].at(-1);
+    if (!match) continue;
+    facts[key] = !negated(text.slice(0, match.index));
+    if (key === 'childSeat' && facts[key]) facts.seatType = match[0].split(' ')[0].toLowerCase();
   }
-  if (/\bmanual\b/i.test(text)) facts.automatic = false;
-  if (facts.childSeat && /\bbaby seat\b/i.test(text)) facts.seatType = 'baby';
-  else if (facts.childSeat) facts.seatType = 'child';
-  if (/\bbooster seat\b/i.test(text)) { facts.childSeat = !/\b(?:no|without) (?:a )?booster seat\b/i.test(text); if (facts.childSeat) facts.seatType = 'booster'; }
-  const location = "([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ .'-]{1,100}?)";
-  const route = text.match(new RegExp(`\\bfrom\\s+${location}\\s+to\\s+${location}(?=\\s*(?:,|;|\\.|$|tomorrow\\b|on\\b|return\\b))`, 'i'));
-  if (route) { facts.pickup = route[1]; facts.return = route[2]; }
-  const pickup = text.match(new RegExp(`(?:pickup|pick up|leaving|departing)\\s+(?:at|from|in)\\s*${location}(?=\\s*(?:,|;|\\.|$|(?:on|at)\\s+\\d|return\\b))`, 'i'));
-  if (pickup) facts.pickup = pickup[1];
-  const dropoff = text.match(new RegExp(`(?:return|drop(?:\\s*off)?)\\s+(?:to|at|in)\\s*${location}(?=\\s*(?:,|;|\\.|$|(?:on|at)\\s+\\d))`, 'i'));
-  if (dropoff) facts.return = dropoff[1];
-  const destination = !route && text.match(/\b(?:to|in)\s+(Switzerland|Austria|Zurich|Zürich|Berlin|Munich)\b/i);
-  if (destination) facts.destination = destination[1];
-  const dates = text.match(/\b\d{4}-\d{2}-\d{2}\b/g);
-  if (dates?.length) facts.pickupDate = dates[0];
-  if (dates?.length > 1) facts.returnDate = dates[1];
-  const relativeDate = days => {
-    const value = new Date(today); value.setHours(12, 0, 0, 0); value.setDate(value.getDate() + days);
-    return value.toISOString().slice(0, 10);
-  };
-  if (/\btomorrow\b/i.test(text)) facts.pickupDate ||= relativeDate(1);
+  const transmission = [...text.matchAll(/\b(automatic|manual)\b/gi)].at(-1);
+  if (transmission) {
+    const type = transmission[1].toLowerCase();
+    facts[type] = !negated(text.slice(0, transmission.index));
+    if (facts[type] && type === 'manual') facts.automatic = false;
+  } else if (/\bany transmission\b/i.test(text)) { facts.automatic = false; facts.manual = false; }
+  const category = [...text.matchAll(/\b(suv|minivan|people carrier|estate|station wagon|convertible|hatchback)\b/gi)].at(-1);
+  if (category) {
+    const word = category[1].toLowerCase();
+    facts.vehicleCategory = negated(text.slice(0, category.index)) ? '' : ({ 'station wagon': 'estate', 'people carrier': 'minivan' }[word] || word);
+  } else if (/\b(?:any car type|any category)\b/i.test(text)) facts.vehicleCategory = '';
+  const make = [...text.matchAll(new RegExp('(?<![\\p{L}\\p{N}])(?:' + MAKE_LABELS.join('|') + '|MINI(?![ -]?van))(?![\\p{L}\\p{N}])', 'giu'))].at(-1);
+  if (/\b(?:any (?:make|brand)|no (?:make|brand) preference|(?:other|different) (?:makes|brands))\b/i.test(text)) facts.vehicleMake = '';
+  else if (make && !negated(text.slice(0, make.index)) && !/\b(?:at|near|from|outside)\s*$/i.test(text.slice(0, make.index))) {
+    facts.vehicleMake = MAKE_LABELS.find(label => label.toLowerCase() === make[0].toLowerCase()) || 'MINI';
+  }
+  const mileage = text.match(/\b(unlimited|limited|included) (?:mileage|kilomet(?:er|re)s|miles|km)\b/i);
+  if (mileage) facts.mileage = /^unlimited$/i.test(mileage[1]) && !negated(text.slice(0, mileage.index)) ? 'unlimited' : 'limited';
+  const protection = text.match(/\b(no(?: extra)?|basic|smart|all[- ]inclusive|full)\s+(?:protection|coverage|insurance)\b/i);
+  if (protection) facts.protection = /^no/i.test(protection[1]) ? 'none' : /^(?:all|full)/i.test(protection[1]) ? 'all-inclusive' : protection[1].toLowerCase();
+  const extraRequests = {};
+  for (const [name, pattern] of Object.entries(EXTRA_ALIASES)) {
+    const match = [...text.matchAll(new RegExp(pattern.source, 'gi'))].at(-1);
+    if (match) extraRequests[name] = !negated(text.slice(0, match.index));
+  }
+  if (Object.keys(extraRequests).length) facts.extraRequests = extraRequests;
+  extractLocations(text, facts);
+  extractSchedule(text, today, facts);
+  const relativeDate = days => addDays(rentalDate(today), days);
   const returnInDays = text.match(/\breturn(?:\s+the\s+car)?\s+in\s+(\d+|one|two|three|four|five|six|seven|eight|nine)\s+days?\b/i);
   if (returnInDays) facts.returnDate = relativeDate(Number(numbers[returnInDays[1].toLowerCase()] || returnInDays[1]));
-  const times = text.match(/\b(?:[01]\d|2[0-3]):[0-5]\d\b/g);
-  if (times?.length) facts.pickupTime = times[0];
-  if (times?.length > 1) facts.returnTime = times[1];
   return cleanFacts(facts);
 }
 

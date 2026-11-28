@@ -15,6 +15,16 @@ test('recommendation excludes vehicles that cannot fit the group or bags', () =>
   const offer = (id, people, bags, price, transmission = 'automatic') => ({ offer_id: id, passengers_count: people, bags_count: bags, transmission_type: transmission, price_total: { display_amount: { value: price } } });
   const offers = [offer('too-small', 2, 2, 10), offer('no-space', 5, 1, 15), offer('expensive', 5, 3, 90), offer('match', 5, 2, 55), offer('manual', 5, 2, 40, 'manual')];
   assert.deepEqual(rankOffers(offers, { ...trip, automatic: true }).map(o => o.offer_id), ['match', 'expensive']);
+  assert.deepEqual(rankOffers([...offers, offer('seven-seater', 7, 3, 120)], { ...trip, passengers: 7 }).map(o => o.offer_id), ['seven-seater']);
+  assert.deepEqual(rankOffers(offers, { ...trip, manual: true }).map(o => o.offer_id), ['manual']);
+});
+test('a requested make filters the examples before ranking, without substituting other cars', () => {
+  const item = (title, price) => ({ title, passengers_count: 5, bags_count: 2, price_total: { display_amount: { value: price } } });
+  const offers = [item('Peugeot 308', 30), item('BMW 520', 60), item('VW Golf', 40), item('Audi A3', 50)];
+  assert.deepEqual(rankOffers(offers, { ...trip, vehicleMake: 'bmw' }).map(o => o.title), ['BMW 520']);
+  assert.deepEqual(rankOffers(offers, { ...trip, vehicleMake: 'Volkswagen' }).map(o => o.title), ['VW Golf']);
+  assert.deepEqual(rankOffers(offers, { ...trip, vehicleMake: 'Porsche' }), []);
+  assert.deepEqual(rankOffers(offers, { ...trip, vehicleMake: '' }).map(o => o.title), ['Peugeot 308', 'VW Golf', 'Audi A3', 'BMW 520']);
 });
 test('MCP structured and text payloads decode; application errors never look successful', () => {
   assert.deepEqual(decodeMcp({ result: { structuredContent: { offers: [] } } }), { offers: [] });

@@ -49,9 +49,9 @@ Without the key, basic matching handles explicit counts, common preferences, a l
 
 ## Age quotes and eligibility
 
-The current MCP offer response does **not** include a verified per-car minimum age. The circular badge therefore says **“25+ quote”**, not “allowed age 25+.” An initial preview uses age 25; this is not stored as a customer fact.
+Enter the driver’s age at pickup in the trip prompt or use the age control on the offers screen. The app sends that exact age to SIXT so the results and prices reflect the driver’s age. When no age is supplied, the offers screen labels 25 as the preview age and asks for the actual age before moving to checkout.
 
-Choosing the car asks for an age-band confirmation only if needed. Declining 25+ and accepting 23+ produces a 23–24 bound and a fresh age-23 search. Upper bounds expire the following day because a birthday could change them. Driver birth date is mandatory for the final quote: if the exact age at pickup differs from the search age, the server requires a new search and car selection. This is quote consistency, not identity or driving-licence verification. The provider's rental conditions and pickup checks still apply.
+SIXT staging returns different inventories by age and does not expose a verified minimum for each offer. The age shown on a card identifies the age used for the quote. At checkout a birth date that gives a different age at pickup triggers a fresh quote. SIXT’s category and licence rules apply at pickup. [SIXT rental information for Germany](https://www.sixt.com/car-rental/germany/).
 
 ## Reservation changes and swap demo
 

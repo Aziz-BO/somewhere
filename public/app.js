@@ -1,4 +1,4 @@
-import { cleanFacts, memoryFrom, replaceEntry, choiceSignal, threeMatches, mismatches, extractLocal, confirmAge, swapCandidate, respondSwap, ageOn, intakePrompt, missingTripFields } from './context.js';
+import { cleanFacts, memoryFrom, replaceEntry, choiceSignal, threeMatches, mismatches, extractLocal, swapCandidate, respondSwap, ageOn, intakePrompt, missingTripFields, withReturnStation, SAME_STATION, PROTECTION_NAMES, matchesNamedExtra, offerMatchesMake } from './context.js';
 import { loadMemory, saveMemory, mediaStore } from './storage.js';
 
 const $ = s => document.querySelector(s);
@@ -6,11 +6,14 @@ const escape = (v = '') => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '
 const app = $('#app');
 const photo = 'https://www.sixt.com/fileadmin2/files/global/sideview/user_upload/fleet/png/752x500/vw-id7-stationwagon-grey-2025.png';
 const date = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const defaults = { pickup: '', return: '', pickupDate: '', returnDate: '', pickupTime: '10:00', returnTime: '10:00', passengers: 1, bags: 0, automatic: false, electric: false, childSeat: false, additionalDriver: false, crossBorder: false, snowChains: false };
+const defaults = { pickup: '', return: '', pickupDate: '', returnDate: '', pickupTime: '10:00', returnTime: '10:00', driverAge: '', passengers: 1, bags: 0, automatic: false, manual: false, electric: false, vehicleCategory: '', vehicleMake: '', childSeat: false, additionalDriver: false, crossBorder: false, snowChains: false, winterTires: false, mileage: '', protection: '' };
 const memory = loadMemory();
-const state = { screen: 'home', index: 0, offers: [], detail: '', ai: false, drawer: '', historyPage: 0, memoryPage: 0, bookingPage: 0, checkoutTab: 'driver', driverPage: 0, driver: {}, consent: [], text: '', compose: '', attachment: null, editId: null, quoteAge: 25, ageConfirmed: false, location: null, branches: [], extrasPage: 0, proposals: {}, demoCustomer: 'you' };
-const labels = { pickup: 'Pickup', return: 'Return', destination: 'Destination', pickupDate: 'Pickup date', returnDate: 'Return date', pickupTime: 'Pickup time', returnTime: 'Return time', passengers: 'People', bags: 'Bags', automatic: 'Automatic', electric: 'Electric only', childSeat: 'Child seat', seatType: 'Seat type', additionalDriver: 'Second driver', crossBorder: 'Cross-border', snowChains: 'Snow chains' };
-const extraKeys = { childSeat: 'CS', additionalDriver: 'AD', crossBorder: 'UF', snowChains: 'SC' };
+const state = { screen: 'home', index: 0, offers: [], detail: '', ai: false, drawer: '', historyPage: 0, memoryPage: 0, bookingPage: 0, checkoutTab: 'driver', driverPage: 0, driver: {}, consent: [], text: '', compose: '', attachment: null, editId: null, location: null, branches: [], extrasPage: 0, proposals: {}, demoCustomer: 'you' };
+const labels = { pickup: 'Pickup', return: 'Return', destination: 'Destination', pickupDate: 'Pickup date', returnDate: 'Return date', pickupTime: 'Pickup time', returnTime: 'Return time', driverAge: 'Driver age at pickup', passengers: 'People', bags: 'Bags', automatic: 'Automatic', electric: 'Electric only', childSeat: 'Child seat', seatType: 'Seat type', additionalDriver: 'Second driver', crossBorder: 'Cross-border', snowChains: 'Snow chains', winterTires: 'Winter tyres', manual: 'Manual transmission', vehicleCategory: 'Vehicle type', vehicleMake: 'Make', mileage: 'Mileage', protection: 'Protection' };
+const extraKeys = { childSeat: 'CS', additionalDriver: 'AD', crossBorder: 'UF', snowChains: 'SC', winterTires: '' };
+const formatFact = (key, value) => key === 'extraRequests'
+  ? Object.entries(value).map(([name, enabled]) => name + (enabled ? ' on' : ' off')).join(', ')
+  : String(value);
 const newId = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
 const current = () => state.offers[state.index];
@@ -23,7 +26,18 @@ const icon = (name) => ({ plus: '+', close: '×', down: '⌄', back: '←', next
 function persist() { if (!saveMemory(memory)) toast('Storage is full or unavailable. This visit still works, but changes may not be remembered.'); }
 function addEvent(entry) { memory.events = replaceEntry(memory.events, { id: newId(), at: now(), ...entry }); persist(); }
 function resetTrip() { state.trip = { ...defaults }; }
-function updateTrip(facts = {}) { state.trip = { ...state.trip, ...cleanFacts(facts) }; }
+function updateTrip(facts = {}) {
+  const recognized = cleanFacts(facts);
+  if (recognized.automatic) recognized.manual = false;
+  if (recognized.manual) recognized.automatic = false;
+  const extraRequests = { ...state.trip.extraRequests, ...recognized.extraRequests };
+  state.trip = withReturnStation({ ...state.trip, ...recognized, extraRequests });
+}
+const hasDriverAge = () => state.trip.driverAge != null && state.trip.driverAge !== '';
+const quoteAge = () => hasDriverAge() ? state.trip.driverAge : 25;
+const availabilityKey = () => JSON.stringify(['pickup', 'return', 'pickupDate', 'returnDate', 'pickupTime', 'returnTime', 'passengers', 'bags', 'automatic', 'manual', 'electric', 'vehicleCategory', 'vehicleMake'].map(key => state.trip[key]).concat(quoteAge()));
+const rentalKey = () => JSON.stringify([...Object.keys(extraKeys).map(key => state.trip[key]), state.trip.seatType, state.trip.mileage, state.trip.protection,
+  Object.entries(state.trip.extraRequests || {}).filter(([, enabled]) => enabled).sort(([a], [b]) => a.localeCompare(b))]);
 function savedTripSuggestion() {
   const facts = context().facts;
   return missingTripFields(facts).length ? null : facts;
@@ -68,13 +82,15 @@ function home() {
   const savedTrip = savedTripSuggestion();
   const role = state.branchRole === 'return' ? 'return' : 'pickup';
   const stationChoice = state.branches.length ? `<section class="station-choice" aria-labelledby="station-choice-title"><p class="eyebrow">One quick choice</p><h2 id="station-choice-title">Which SIXT station for ${role === 'pickup' ? 'pickup' : 'return'}?</h2><p>We found a few stations near ${escape(state.trip[role])}. Choose the one that works for your trip.</p><div class="branch-list">${state.branches.slice(state.branchPage * 3, state.branchPage * 3 + 3).map((b, i) => { const l = b.location || b; return `<button class="branch" data-branch="${i + state.branchPage * 3}"><strong>${escape(l.title || l.name || 'SIXT station')}</strong><small>${escape(l.formatted_address || '')}</small></button>`; }).join('')}</div>${pager('branches', state.branchPage, state.branches.length, 3)}</section>` : '';
-  const previousTrip = savedTrip ? `<div class="previous-trip"><span>Last trip: ${escape(savedTrip.pickup)} → ${escape(savedTrip.return)} · ${escape(savedTrip.pickupDate)} — ${escape(savedTrip.returnDate)}</span><button class="link-button" data-action="use-previous-trip">Use these details</button></div>` : '';
+  const previousTrip = savedTrip ? `<div class="previous-trip"><span>Last trip: ${escape(savedTrip.pickup)} → ${escape(savedTrip.return === SAME_STATION ? savedTrip.pickup : savedTrip.return)} · ${escape(savedTrip.pickupDate)} — ${escape(savedTrip.returnDate)}</span><button class="link-button" data-action="use-previous-trip">Use these details</button></div>` : '';
   return `<section class="hero"><div class="hero-copy"><div class="eyebrow">Less rental. More living.</div><h1>Go live<br>a little.</h1><p>${escape(state.branches.length ? `Choose your ${role} station to see your cars.` : prompt.question)}</p><form id="intent-form" class="trip-composer"><label class="sr-only" for="intent">Tell us about your trip</label><textarea id="intent" name="intent" maxlength="2000" placeholder="${escape(prompt.example)}">${escape(state.text)}</textarea><button class="primary" type="submit">Find my way <span>↗</span></button></form>${previousTrip}${stationChoice}<div class="suggestions"><button data-preset="Two people, one bag. A weekend away.">Weekend away ↗</button><button data-preset="An electric car for a city break.">Go electric ↗</button></div><p class="micro">${missingTripFields(state.trip).length ? 'Share only what is needed for this rental. Add voice or a photo with +' : 'Ready to find your three ways to go.'}</p></div><div class="hero-art" aria-hidden="true"><div class="sun"></div><div class="mountain far"></div><div class="mountain"></div><div class="road"></div><img src="${photo}" alt=""><span>A little further.<br>A lot more possibility.</span></div></section>`;
 }
-function tripLine() { return `${escape(state.location?.title || state.trip.pickup)} → ${escape(state.returnLocation?.title || state.trip.return)} · ${escape(state.trip.pickupDate?.slice(5) || '')} — ${escape(state.trip.returnDate?.slice(5) || '')}`; }
+function tripLine() { return `${escape(state.location?.title || state.trip.pickup)} → ${escape(state.returnLocation?.title || (state.trip.return === SAME_STATION ? state.trip.pickup : state.trip.return))} · ${escape(state.trip.pickupDate?.slice(5) || '')} — ${escape(state.trip.returnDate?.slice(5) || '')}`; }
 function cars() {
   const o = current();
-  return `<section class="stage"><div class="stage-heading"><button class="quiet" data-action="home" aria-label="Back to opening prompt">←</button><div>${step(2)}<p class="micro">${tripLine()}</p></div><span class="counter">${state.offers.length ? `${state.index + 1} / ${state.offers.length}` : '0 matches'}</span></div>${state.requoteNote ? `<div class="notice">${escape(state.requoteNote)}</div>` : ''}<article class="ride" aria-label="Car choices">${state.detail ? details() : o ? `<div class="ride-visual" id="swipe-area" tabindex="0" aria-label="${escape(o.title)}. Swipe left or right, or use the arrow buttons."><div class="ride-label">${['A LITTLE LESS SPEND', 'ANOTHER WAY TO GO', 'A LITTLE MORE ROOM'][state.index] || 'YOUR MATCH'}</div><button class="age-badge" data-action="age-info" aria-label="Quote uses age ${state.quoteAge}; vehicle age limit needs verification"><strong>${state.quoteAge}+</strong><span>quote</span></button><div class="car-orbit"></div><img src="${escape(imageFor(o))}" alt="${escape(o.title)}"><div class="swipe-controls"><button class="round" data-action="prev-car" aria-label="Previous car" ${state.index === 0 ? 'disabled' : ''}>←</button><div class="dots">${state.offers.map((_, i) => `<button data-car="${i}" aria-label="Show car ${i + 1}" aria-current="${i === state.index ? 'true' : 'false'}"></button>`).join('')}</div><button class="round" data-action="next-car" aria-label="Next car" ${state.index === state.offers.length - 1 ? 'disabled' : ''}>→</button></div></div><div class="ride-title"><h1>${escape(o.title)}</h1><p class="micro">Or similar · ${o.passengers_count} seats · ${o.bags_count} bags · ${escape(o.transmission_display || o.transmission_type)}</p></div>` : `<div class="empty"><span class="large-symbol">↗</span><h1>A small change<br>of plans.</h1><p>No matching cars in the returned SIXT results.</p><button class="secondary" data-detail="trip">Adjust the trip</button>${state.checkingReservation ? '<button class="quiet" data-action="swap-fallback">Explore a swap demo</button>' : ''}</div>`}<div class="ride-bottom">${o ? `<div class="price-line"><div><strong>${money(o.price_per_day)}</strong><span> / day</span></div><p>${money(o.price_total)} trip total<br><small>Before optional extras</small></p></div>` : ''}<button class="detail-toggle" data-action="toggle-details" aria-expanded="${Boolean(state.detail)}">${state.detail ? 'Back to car ⌃' : 'Details & preferences ⌄'}</button><button class="primary orange" data-action="choose" ${!o ? 'disabled' : ''}>${state.checkingReservation ? 'Review replacement proposal' : 'Choose this car'} <span>→</span></button></div></article><p class="stage-note">${state.location ? 'SIXT live test prices' : 'Editable demo starting point'} · ${state.trip.passengers} ${state.trip.passengers === 1 ? 'person' : 'people'} · ${state.trip.bags} ${state.trip.bags === 1 ? 'bag' : 'bags'} · Pickup and return branches chosen</p></section>`;
+  const make = state.trip.vehicleMake;
+  const label = o && make && !offerMatchesMake(o, make) ? 'Alternative to ' + make : state.index === 0 ? 'Best match' : '';
+  return `<section class="stage"><div class="stage-heading"><button class="quiet" data-action="home" aria-label="Back to opening prompt">←</button><div>${step(2)}<p class="micro">${tripLine()}</p></div><span class="counter">${state.offers.length ? `${state.index + 1} / ${state.offers.length}` : '0 matches'}</span></div>${state.requoteNote ? `<div class="notice">${escape(state.requoteNote)}</div>` : ''}<article class="ride" aria-label="Car choices">${state.detail ? details() : o ? `<div class="ride-visual" id="swipe-area" tabindex="0" aria-label="${escape(o.title)}. Swipe left or right, or use the arrow buttons.">${label ? `<div class="ride-label">${escape(label)}</div>` : ''}<div class="car-orbit"></div><img src="${escape(imageFor(o))}" alt="${escape(o.title)}"><div class="swipe-controls"><button class="round" data-action="prev-car" aria-label="Previous car" ${state.index === 0 ? 'disabled' : ''}>←</button><div class="dots">${state.offers.map((_, i) => `<button data-car="${i}" aria-label="Show car ${i + 1}" aria-current="${i === state.index ? 'true' : 'false'}"></button>`).join('')}</div><button class="round" data-action="next-car" aria-label="Next car" ${state.index === state.offers.length - 1 ? 'disabled' : ''}>→</button></div></div><div class="ride-title"><h1>${escape(o.title)}</h1><p class="micro">Or similar · ${o.passengers_count} seats${state.trip.bags > 0 ? ` · ${o.bags_count} ${o.bags_count === 1 ? 'bag' : 'bags'}` : ''} · ${escape(o.transmission_display || o.transmission_type)}</p></div>` : `<div class="empty"><span class="large-symbol">↗</span><h1>A small change<br>of plans.</h1><p>SIXT returned no cars that match your trip at age ${quoteAge()}.</p><button class="secondary" data-detail="trip">Adjust the trip</button>${state.checkingReservation ? '<button class="quiet" data-action="swap-fallback">Explore a swap demo</button>' : ''}</div>`}<div class="ride-bottom">${o ? `<div class="price-line"><div><strong>${money(o.price_per_day)}</strong><span> / day</span></div><p>${money(o.price_total)} trip total<br><small>Before optional extras</small></p></div>` : ''}<button class="detail-toggle" data-action="toggle-details" aria-expanded="${Boolean(state.detail)}">${state.detail ? 'Back to car ⌃' : 'Details & preferences ⌄'}</button><button class="primary orange" data-action="choose" ${!o ? 'disabled' : ''}>${state.checkingReservation ? 'Review replacement proposal' : 'Choose this car'} <span>→</span></button></div></article><div class="stage-note"><button class="quote-age-control" data-action="age-info">${hasDriverAge() ? 'Driver age' : 'Preview driver age'}: ${quoteAge()}</button></div></section>`;
 }
 function details() {
   const tab = state.detail;
@@ -83,17 +99,18 @@ function details() {
 function tripDetails() {
   if (state.branches.length) return `<h2>Choose your ${state.branchRole === 'return' ? 'return' : 'pickup'} branch.</h2><p class="micro">A city can have several SIXT branches.</p><div class="branch-list">${state.branches.slice(state.branchPage * 3, state.branchPage * 3 + 3).map((b, i) => { const l = b.location || b; return `<button class="branch" data-branch="${i + state.branchPage * 3}"><strong>${escape(l.title || l.name || 'SIXT branch')}</strong><small>${escape(l.formatted_address || '')}</small></button>`; }).join('')}</div>${pager('branches', state.branchPage, state.branches.length, 3)}`;
   const t = state.trip;
-  return `<form id="trip-form" class="compact-form">${field('Pickup branch', 'pickup', t.pickup, 'text', 'required maxlength="200"')}${field('Return branch', 'return', t.return, 'text', 'required maxlength="200"')}<div class="grid">${field('First rental day', 'pickupDate', t.pickupDate, 'date', `required min="${date(new Date())}"`)}${field('Last rental day', 'returnDate', t.returnDate, 'date', `required min="${t.pickupDate || date(new Date())}"`)}</div><p class="micro">The route and day range are enough to find a real, available car. The SIXT preview uses a 10:00 pickup and return time.${t.destination ? ` Destination: ${escape(t.destination)}.` : ''}</p><button class="secondary full">Update my matches</button></form>`;
+  return `<form id="trip-form" class="compact-form">${field('Pickup branch', 'pickup', t.pickup, 'text', 'required maxlength="200"')}${field('Return branch', 'return', t.return === SAME_STATION ? 'Same station' : t.return, 'text', 'required maxlength="200"')}<div class="grid">${field('First rental day', 'pickupDate', t.pickupDate, 'date', `required min="${date(new Date())}"`)}${field('Last rental day', 'returnDate', t.returnDate, 'date', `required min="${t.pickupDate || date(new Date())}"`)}${field('Pickup time', 'pickupTime', t.pickupTime, 'time', 'required')}${field('Return time', 'returnTime', t.returnTime, 'time', 'required')}</div><p class="micro">Times are local to each station. Times left unspecified in the prompt default to 10:00.${t.destination ? ` Destination: ${escape(t.destination)}.` : ''}</p><button class="secondary full">Update my matches</button></form>`;
 }
 function needsDetails() {
   const t = state.trip;
-  return `<form id="needs-form"><div class="grid">${field('People', 'passengers', t.passengers, 'number', 'required min="1" max="9"')}${field('Bags', 'bags', t.bags, 'number', 'required min="0" max="20"')}</div><div class="toggle-grid">${['automatic', 'electric', 'childSeat', 'additionalDriver', 'crossBorder', 'snowChains'].map(key => `<label class="toggle"><input name="${key}" type="checkbox" ${t[key] ? 'checked' : ''}><span class="toggle-mark" aria-hidden="true"></span><span>${labels[key]}</span></label>`).join('')}</div><p class="micro">× = not requested. Extras may cost more.</p><button class="secondary full">Update my matches</button></form>`;
+  return `<form id="needs-form"><div class="grid">${field('Seats needed', 'passengers', t.passengers, 'number', 'required min="1" max="9"')}${field('Bags', 'bags', t.bags, 'number', 'required min="0" max="20"')}<label class="field">Transmission<select name="transmission"><option value="">Any</option><option value="automatic" ${t.automatic ? 'selected' : ''}>Automatic</option><option value="manual" ${t.manual ? 'selected' : ''}>Manual</option></select></label><label class="field">Vehicle type<select name="vehicleCategory"><option value="">Any</option>${[['suv', 'SUV'], ['minivan', 'Minivan'], ['estate', 'Estate'], ['convertible', 'Convertible'], ['hatchback', 'Hatchback']].map(([key, title]) => `<option value="${key}" ${t.vehicleCategory === key ? 'selected' : ''}>${title}</option>`).join('')}</select></label>${field('Make', 'vehicleMake', t.vehicleMake, 'text', 'maxlength="40" placeholder="Any make"')}</div><div class="toggle-grid">${['electric', ...Object.keys(extraKeys)].map(key => `<label class="toggle"><input name="${key}" type="checkbox" ${t[key] ? 'checked' : ''}><span class="toggle-mark" aria-hidden="true"></span><span>${labels[key]}</span></label>`).join('')}</div><p class="micro">× = not requested. Extras may cost more.</p><button class="secondary full">Update my matches</button></form>`;
 }
 function rentalDetails() {
   if (!state.options || state.options.offerId !== current()?.offer_id) return `<div class="empty"><h2>Just the essentials.</h2><p>Review mileage, protection and extras for this car. Only add what you need.</p><button class="secondary" data-action="load-options" ${!current() ? 'disabled' : ''}>See this car’s rental options</button></div>`;
   const options = state.options, selected = options.packages.find(p => String(p.id) === String(options.packageId));
+  const selectedExtras = options.extras.filter(extra => options.codes.includes(extra.charge_code)).map(extraLabel);
   const extras = options.extras.slice(state.extrasPage * 2, state.extrasPage * 2 + 2);
-  return `<form id="options-form"><label class="field">Mileage<select name="plan">${options.plans.map(p => `<option value="${escape(p.plan_number)}" ${String(options.plan) === String(p.plan_number) ? 'selected' : ''}>${escape(p.title || p.name)} · ${escape(p.price_label || 'Included')}</option>`).join('')}</select></label><label class="field">Protection<select name="packageId">${options.packages.map(p => `<option value="${escape(p.id)}" ${String(options.packageId) === String(p.id) ? 'selected' : ''}>${escape(p.name)} · ${escape(p.price_label)}</option>`).join('')}</select></label><p class="micro" id="deductible">${escape(selected?.deductible_text || 'See final rental terms')}</p><div class="extras-compact">${extras.map(e => `<label class="extra"><input type="checkbox" name="extra" value="${escape(e.charge_code)}" ${options.codes.includes(e.charge_code) ? 'checked' : ''}><span>${escape(e.title || e.name)}<small>${escape(e.price_label)}</small></span></label>`).join('')}</div>${pager('extras', state.extrasPage, options.extras.length, 2)}</form>`;
+  return `<form id="options-form">${selectedExtras.length ? `<p class="micro" role="status">Selected extras: ${escape(selectedExtras.join(', '))}</p>` : ''}${options.unavailable.length ? `<p class="micro" role="status">Unavailable on this offer: ${escape(options.unavailable.join(', '))}.</p>` : ''}<label class="field">Mileage<select name="plan">${options.plans.map(p => `<option value="${escape(p.plan_number)}" ${String(options.plan) === String(p.plan_number) ? 'selected' : ''}>${escape(p.title || p.name)} · ${escape(p.price_label || 'Included')}</option>`).join('')}</select></label><label class="field">Protection<select name="packageId">${options.packages.map(p => `<option value="${escape(p.id)}" ${String(options.packageId) === String(p.id) ? 'selected' : ''}>${escape(p.name)} · ${escape(p.price_label)}</option>`).join('')}</select></label><p class="micro" id="deductible">${escape(selected?.deductible_text || 'See final rental terms')}</p><div class="extras-compact">${extras.map(e => `<label class="extra"><input type="checkbox" name="extra" value="${escape(e.charge_code)}" ${options.codes.includes(e.charge_code) ? 'checked' : ''}><span>${escape(e.title || e.name)}<small>${escape(e.price_label)}</small></span></label>`).join('')}</div>${pager('extras', state.extrasPage, options.extras.length, 2)}</form>`;
 }
 function checkout() {
   if (state.confirmation) return success();
@@ -123,6 +140,10 @@ function success() {
 let objectUrls = [];
 function clearURLs() { objectUrls.forEach(URL.revokeObjectURL); objectUrls = []; }
 function pager(name, page, length, size) { const pages = Math.max(1, Math.ceil(length / size)); return `<div class="pager"><button type="button" data-page="${name}" data-delta="-1" ${page === 0 ? 'disabled' : ''} aria-label="Previous page">←</button><span>${page + 1} / ${pages}</span><button type="button" data-page="${name}" data-delta="1" ${page + 1 >= pages ? 'disabled' : ''} aria-label="Next page">→</button></div>`; }
+function isRefiningRental() {
+  return !state.checkingReservation && (state.screen === 'cars' || (state.screen === 'checkout' && !state.confirmation));
+}
+
 function openHub(tab = 'history') {
   state.drawer = tab; renderHub();
   if (!$('#hub').open) $('#hub').showModal();
@@ -134,15 +155,17 @@ function renderHub() {
 }
 function historyView() {
   const entries = memory.events.filter(e => ['text', 'voice', 'image', 'suggestion'].includes(e.kind)).slice().reverse();
-  return `<div class="history-items">${entries.length ? entries.slice(state.historyPage * 2, state.historyPage * 2 + 2).map(e => `<article class="history-entry"><div class="row"><small>${escape(new Date(e.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))} · ${escape(e.kind)}${e.edited ? ' · edited' : ''}</small><div><button class="link-button" data-edit="${e.id}" aria-label="Edit this message">Edit</button><button class="link-button" data-delete="${e.id}" aria-label="Delete this message">×</button></div></div>${e.mediaId ? e.kind === 'voice' ? `<audio controls preload="metadata" data-media="${e.mediaId}"></audio>` : `<img class="attachment-thumb" data-media="${e.mediaId}" alt="${escape(e.name || 'Uploaded trip image')}">` : ''}<p>${escape(e.text || 'Image attached')}</p><small>${Object.entries(e.facts || {}).map(([k, v]) => `${escape(labels[k] || k)}: ${escape(v)}`).join(' · ') || 'No trip details extracted yet'}</small></article>`).join('') : '<div class="empty small"><span class="large-symbol">＋</span><h3>Every trip starts somewhere.</h3><p>Type a thought, record a voice note, or attach a cancellation screenshot.</p></div>'}</div>${pager('history', state.historyPage, entries.length, 2)}`;
+  return `<div class="history-items">${entries.length ? entries.slice(state.historyPage * 2, state.historyPage * 2 + 2).map(e => `<article class="history-entry"><div class="row"><small>${escape(new Date(e.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))} · ${escape(e.kind)}${e.edited ? ' · edited' : ''}</small><div><button class="link-button" data-edit="${e.id}" aria-label="Edit this message">Edit</button><button class="link-button" data-delete="${e.id}" aria-label="Delete this message">×</button></div></div>${e.mediaId ? e.kind === 'voice' ? `<audio controls preload="metadata" data-media="${e.mediaId}"></audio>` : `<img class="attachment-thumb" data-media="${e.mediaId}" alt="${escape(e.name || 'Uploaded trip image')}">` : ''}<p>${escape(e.text || 'Image attached')}</p><small>${Object.entries(e.facts || {}).map(([k, v]) => `${escape(labels[k] || k)}: ${escape(formatFact(k, v))}`).join(' · ') || 'No trip details extracted yet'}</small></article>`).join('') : '<div class="empty small"><span class="large-symbol">＋</span><h3>Every trip starts somewhere.</h3><p>Type a thought, record a voice note, or attach a cancellation screenshot.</p></div>'}</div>${pager('history', state.historyPage, entries.length, 2)}`;
 }
 function composer() {
   const attachment = state.attachment;
-  return `<form id="message-form" class="hub-composer"><div class="compose-status">${state.editId ? 'Editing replaces the previous message and its facts.' : 'Saved on this device. You can edit or forget anything.'}</div>${attachment ? `<div class="attachment-ready">${attachment.kind === 'voice' ? 'Voice note ready' : escape(attachment.name)} <button type="button" class="link-button" data-action="remove-attachment">Remove</button></div>` : ''}<label class="sr-only" for="message">Add text or edit your voice transcript</label><textarea id="message" name="message" maxlength="2000" placeholder="Plans changed? Tell me. Or add a screenshot…">${escape(state.compose)}</textarea><div class="composer-actions"><div><button type="button" class="round ${state.recording ? 'recording' : ''}" data-action="record" aria-label="${state.recording ? 'Stop voice recording' : 'Record a voice note'}">${state.recording ? '■' : '●'}</button><button type="button" class="round" data-action="upload" aria-label="Upload a trip image or train cancellation screenshot">↥</button><input type="file" id="attachment-input" accept="image/png,image/jpeg,image/webp" hidden></div><button class="primary" ${state.recording ? 'disabled' : ''}>${state.editId ? 'Save & update' : 'Update my trip'} ↗</button></div><p class="micro">${state.recording ? 'Recording… tap ■ to stop. Maximum 60 seconds.' : 'Voice and images stay here; extracted details are editable.'}</p></form>`;
+  const refining = isRefiningRental() && !state.editId;
+  const example = refining ? 'We need 7 seats and a booster seat.' : 'Plans changed? Tell me. Or add a screenshot…';
+  return `<form id="message-form" class="hub-composer"><div class="compose-status">${state.editId ? 'Editing replaces the previous message and its facts.' : 'Saved on this device. You can edit or forget anything.'}</div>${attachment ? `<div class="attachment-ready">${attachment.kind === 'voice' ? 'Voice note ready' : escape(attachment.name)} <button type="button" class="link-button" data-action="remove-attachment">Remove</button></div>` : ''}<label class="sr-only" for="message">${refining ? 'Update your rental' : 'Add text or edit your voice transcript'}</label><textarea id="message" name="message" maxlength="2000" placeholder="${escape(example)}">${escape(state.compose)}</textarea><div class="composer-actions"><div><button type="button" class="round ${state.recording ? 'recording' : ''}" data-action="record" aria-label="${state.recording ? 'Stop voice recording' : 'Record a voice note'}">${state.recording ? '■' : '●'}</button><button type="button" class="round" data-action="upload" aria-label="Upload a trip image or train cancellation screenshot">↥</button><input type="file" id="attachment-input" accept="image/png,image/jpeg,image/webp" hidden></div><button class="primary" ${state.recording ? 'disabled' : ''}>${state.editId ? 'Save & update ↗' : refining ? 'Send' : 'Update my trip ↗'}</button></div><p class="micro">${state.recording ? 'Recording… tap ■ to stop. Maximum 60 seconds.' : 'Voice and images stay here; extracted details are editable.'}</p></form>`;
 }
 function memoryView() {
   const ctx = context(), rows = Object.entries(ctx.facts);
-  return `<p class="micro">Trip facts and choice preferences, saved on this browser. No assumptions about wealth or family.</p><div class="memory-rows">${rows.slice(state.memoryPage * 5, state.memoryPage * 5 + 5).map(([key, value]) => `<div class="memory-row"><div><strong>${escape(labels[key])}</strong><small>${escape(ctx.evidence[key].source)} · ${escape(String(value))}</small></div><button class="link-button" data-forget="${key}">Forget</button></div>`).join('') || '<p>No trip facts yet.</p>'}</div>${pager('memory', state.memoryPage, rows.length, 5)}${ctx.preferences.category ? `<p class="micro">Last choice: ${escape(ctx.preferences.category)} · ${escape(ctx.preferences.transmission || '')} · ${escape(ctx.preferences.dailyPrice)} ${escape(ctx.preferences.currency)}/day. Used to rank, not exclude.</p>` : ''}<div class="row"><p class="micro">Age: ${ctx.age.min ? `${ctx.age.min}+` : 'unconfirmed'}${ctx.age.max < 99 ? `, under ${ctx.age.max + 1}` : ''}</p><button class="link-button" data-action="clear-age">Reset age answers</button></div><label class="consent"><input type="checkbox" id="remember" ${memory.remember ? 'checked' : ''}><span>Remember on this device</span></label><button class="secondary full" data-action="forget-all">Forget my story and attachments</button><p class="micro">To edit a fact, edit its message in Story or use the car’s Details.</p>`;
+  return `<p class="micro">Trip facts and choice preferences, saved on this browser. No assumptions about wealth or family.</p><div class="memory-rows">${rows.slice(state.memoryPage * 5, state.memoryPage * 5 + 5).map(([key, value]) => `<div class="memory-row"><div><strong>${escape(labels[key] || (key === 'extraRequests' ? 'Add-ons' : key))}</strong><small>${escape(ctx.evidence[key].source)} · ${escape(formatFact(key, value))}</small></div><button class="link-button" data-forget="${key}">Forget</button></div>`).join('') || '<p>No trip facts yet.</p>'}</div>${pager('memory', state.memoryPage, rows.length, 5)}${ctx.preferences.category ? `<p class="micro">Last choice: ${escape(ctx.preferences.category)} · ${escape(ctx.preferences.transmission || '')} · ${escape(ctx.preferences.dailyPrice)} ${escape(ctx.preferences.currency)}/day. Used to rank, not exclude.</p>` : ''}<div class="row"><p class="micro">Age: ${ctx.age.min ? `${ctx.age.min}+` : 'unconfirmed'}${ctx.age.max < 99 ? `, under ${ctx.age.max + 1}` : ''}</p><button class="link-button" data-action="clear-age">Reset age answers</button></div><label class="consent"><input type="checkbox" id="remember" ${memory.remember ? 'checked' : ''}><span>Remember on this device</span></label><button class="secondary full" data-action="forget-all">Forget my story and attachments</button><p class="micro">To edit a fact, edit its message in Story or use the car’s Details.</p>`;
 }
 function bookingsView() {
   const bookings = memory.reservations.filter(b => b.customer === state.demoCustomer);
@@ -165,7 +188,12 @@ async function hydrateMedia() {
 }
 const transientMedia = new Map();
 async function getMedia(id) { return transientMedia.get(id) || await mediaStore('get', id); }
-function closeHub() { if (state.recording) { toast('Stop the voice note before closing.'); return; } $('#hub').close(); clearURLs(); state.drawer = ''; $('#open-hub').focus(); }
+function closeHub() {
+  if (state.recording) { toast('Stop the voice note before closing.'); return; }
+  const hub = $('#hub'), loader = hub.querySelector('.loading');
+  if (loader) document.body.append(loader);
+  hub.close(); clearURLs(); state.drawer = ''; $('#open-hub').focus();
+}
 function modal(title, body, buttons = '<button class="primary full" data-action="close-modal">Got it</button>') {
   $('#modal').innerHTML = `<div class="modal-heading"><h2>${escape(title)}</h2><button class="round" data-action="close-modal" aria-label="Close dialog">×</button></div>${body}<div class="modal-actions">${buttons}</div>`;
   $('#modal').showModal();
@@ -182,7 +210,7 @@ function requiredTripDetails() {
     returnDate: 'Last rental day',
   };
   const fields = missing.map(key => {
-    if (key === 'pickup' || key === 'return') return field(labels[key], key, state.trip[key], 'text', 'required maxlength="200"');
+    if (key === 'pickup' || key === 'return') return field(labels[key], key, '', 'text', 'required maxlength="200"');
     const minimum = key === 'returnDate' ? state.trip.pickupDate || date(new Date()) : date(new Date());
     return field(labels[key], key, state.trip[key], 'date', `required min="${minimum}"`);
   }).join('');
@@ -192,13 +220,24 @@ function requiredTripDetails() {
 }
 
 async function resolveLocation() {
-  const role = state.location && state.locationQuery === state.trip.pickup ? (state.returnLocation && state.returnLocationQuery === state.trip.return ? null : 'return') : 'pickup';
+  const pickupReady = state.location && state.locationQuery === state.trip.pickup;
+  if (pickupReady && state.trip.return === SAME_STATION) {
+    state.returnLocation = state.location;
+    state.returnLocationQuery = SAME_STATION;
+    return true;
+  }
+  const role = pickupReady ? (state.returnLocation && state.returnLocationQuery === state.trip.return ? null : 'return') : 'pickup';
   if (!role) return true;
   const query = state.trip[role];
   const data = await api('locations', { query, role });
   state.branches = data.suggestions || []; state.branchPage = 0; state.branchRole = role;
-  if (state.branches.length === 1) {
-    if (!await selectBranch(0, false)) return false;
+  const normalize = value => value.normalize('NFD').replace(/\p{M}/gu, '').trim().toLowerCase();
+  const exact = state.branches.filter(entry => {
+    const branch = entry.location || entry;
+    return branch.location_id?.startsWith('BRANCH:') && normalize(branch.title || branch.name || '') === normalize(query);
+  });
+  if (state.branches.length === 1 || exact.length === 1) {
+    if (!await selectBranch(exact.length === 1 ? state.branches.indexOf(exact[0]) : 0, false)) return false;
     return resolveLocation();
   }
   state.offers = []; show('home');
@@ -227,9 +266,12 @@ async function search() {
   }
   if (state.locationQuery !== state.trip.pickup) state.location = null;
   if (state.returnLocationQuery !== state.trip.return) state.returnLocation = null;
+  const age = quoteAge();
+  if (!Number.isInteger(age) || age < 18 || age > 99) throw new Error('Enter the driver’s age at pickup, between 18 and 99.');
   if (!await resolveLocation()) return;
-  const result = await api('search', { ...state.trip, age: state.quoteAge });
-  state.offers = threeMatches(result.offers || [], context().preferences);
+  const result = await api('search', { ...state.trip, age });
+  state.availability = availabilityKey(); state.availabilityAt = Date.now();
+  state.offers = threeMatches(result.offers || [], context().preferences, state.trip.vehicleMake);
   state.index = 0; state.detail = ''; state.options = null; state.summary = null; state.confirmation = null; state.consent = [];
   state.detailsDirty = false; state.optionsDirty = false;
   show('cars');
@@ -240,7 +282,10 @@ async function interpret(text, image) {
   if (!state.ai) return { facts: fallback, method: 'basic' };
   try {
     const result = await api('interpret', { text, ...(image ? { image } : {}) });
-    if (result.available) return { facts: cleanFacts(result.trip), method: 'ai' };
+    if (result.available) {
+      const fromModel = cleanFacts(result.trip);
+      return { facts: cleanFacts({ ...fromModel, ...fallback, extraRequests: { ...fromModel.extraRequests, ...fallback.extraRequests } }), method: 'ai' };
+    }
   } catch { /* Deterministic fallback remains available when the gateway fails. */ }
   return { facts: fallback, method: 'basic' };
 }
@@ -248,6 +293,9 @@ const asDataURL = blob => new Promise((resolve, reject) => { const reader = new 
 async function processMessage(text, attachment = null, editId = null, startNewTrip = false) {
   if (!text.trim() && !attachment) throw new Error('Add a message, voice note or image first.');
   if (attachment?.kind === 'voice' && !text.trim()) throw new Error('Add or edit the transcript so we can understand your voice note. The recording will stay ready.');
+  const refining = !startNewTrip && isRefiningRental() && !attachment && !editId;
+  const previousTrip = state.trip;
+  const previousRental = rentalKey();
   const prior = editId && memory.events.find(e => e.id === editId);
   const image = attachment?.kind === 'image' ? await asDataURL(attachment.blob) : undefined;
   const parsed = await interpret(text, image);
@@ -268,7 +316,7 @@ async function processMessage(text, attachment = null, editId = null, startNewTr
   state.text = text; state.compose = ''; state.attachment = null; state.editId = null;
   state.checkingReservation = null; state.requoteNote = '';
   // New travel dates/locations start a new trip. Changed requirements can improve an existing one.
-  const candidate = !startNewTrip && !['pickup', 'pickupDate', 'returnDate'].some(k => parsed.facts[k] !== undefined) && memory.reservations.find(b => b.customer === 'you' && b.trip.returnDate >= date(new Date()) && mismatches(b, context().facts).length);
+  const candidate = !startNewTrip && !refining && !['pickup', 'pickupDate', 'returnDate'].some(k => parsed.facts[k] !== undefined) && memory.reservations.find(b => b.customer === 'you' && b.trip.returnDate >= date(new Date()) && mismatches(b, context().facts).length);
   if (candidate) {
     state.checkingReservation = candidate.id;
     state.trip = { ...state.trip, pickup: candidate.trip.pickup, pickupDate: candidate.trip.pickupDate, returnDate: candidate.trip.returnDate, pickupTime: candidate.trip.pickupTime, returnTime: candidate.trip.returnTime };
@@ -280,9 +328,24 @@ async function processMessage(text, attachment = null, editId = null, startNewTr
     modal(parsed.method === 'ai' ? 'Check the journey we read.' : 'Image saved. Add the journey.', `<p>${parsed.method === 'ai' ? 'Review these extracted details before searching. A train arrival is a destination, not a rental pickup.' : 'Image reading needs the SIXT AI gateway key. Add the pickup, return and rental days below.'}</p><form id="image-review"><div class="grid">${field('Rental pickup', 'pickup', parsed.facts.pickup || '', 'text', 'required')}${field('Rental return', 'return', parsed.facts.return || '', 'text', 'required')}${field('First rental day', 'pickupDate', parsed.facts.pickupDate || '', 'date', 'required')}${field('Last rental day', 'returnDate', parsed.facts.returnDate || '', 'date', 'required')}</div>${field('Destination, if useful', 'destination', parsed.facts.destination || '')}<button class="primary full">Use these details →</button></form>`, '');
     return;
   }
+  if (refining && state.availability === availabilityKey() && Date.now() - state.availabilityAt < 45 * 60 * 1000) {
+    const editedExtra = Object.keys(parsed.facts).some(key => Object.hasOwn(extraKeys, key) || key === 'extraRequests' || key === 'seatType');
+    const updated = previousRental !== rentalKey() || (editedExtra && state.options?.offerId === current()?.offer_id && Boolean(current()));
+    if (updated && current()) {
+      state.summary = null;
+      state.detail = 'rental';
+      show('cars');
+      const options = state.options;
+      if (options?.offerId === current().offer_id && previousTrip.mileage === state.trip.mileage && previousTrip.protection === state.trip.protection) {
+        updateExtraChoices(options, parsed.facts);
+      } else await prepareOptions();
+      render();
+    } else render();
+    toast(updated ? 'Rental preferences updated.' : 'Your current car matches are up to date.');
+    return;
+  }
   if (requiredTripDetails()) return;
   await search();
-  if (parsed.method === 'basic') toast('Basic text matching is active. Check dates, pickup and needs in Details; add the gateway key for richer understanding.');
 }
 function switchCar(index) {
   if (index < 0 || index >= state.offers.length || index === state.index) return;
@@ -300,59 +363,111 @@ function bindSwipe() {
   el.addEventListener('pointercancel', () => down = null);
   el.addEventListener('keydown', e => { if (['ArrowLeft', 'ArrowRight'].includes(e.key)) { e.preventDefault(); switchCar(state.index + (e.key === 'ArrowRight' ? 1 : -1)); } });
 }
+const extraLabel = extra => extra.name || extra.title || '';
+const winterTyres = extra => /winter (?:tires|tyres|wheels)|winterreifen/i.test(extraLabel(extra));
+const planLabel = plan => plan?.title || plan?.name || plan?.label || '';
+const isUnlimited = plan => /unlimited|unbegrenzt/i.test(planLabel(plan));
+const protectionName = value => String(value || '').trim().toLowerCase().replace(/-/g, ' ');
+
+function requiredExtra(key, extras, seatType) {
+  if (key === 'winterTires') return extras.find(winterTyres);
+  const code = key === 'childSeat' ? ({ baby: 'BS', child: 'CS', booster: 'BO' }[seatType] || 'CS') : extraKeys[key];
+  return extras.find(extra => extra.charge_code === code);
+}
+
+function updateExtraChoices(options, changed) {
+  const { extras } = options;
+  const wanted = [];
+  const editedCodes = new Set();
+  for (const key of Object.keys(extraKeys)) {
+    const enabled = state.trip[key];
+    const selected = enabled && requiredExtra(key, extras, state.trip.seatType);
+    const label = key === 'childSeat' && state.trip.seatType ? state.trip.seatType + ' seat' : labels[key];
+    const edited = Object.hasOwn(changed, key) || (key === 'childSeat' && Object.hasOwn(changed, 'seatType'));
+    if (edited) {
+      for (const extra of extras) {
+        const code = extra.charge_code;
+        if (key === 'childSeat' ? ['BS', 'CS', 'BO'].includes(code) : key === 'winterTires' ? winterTyres(extra) : code === extraKeys[key]) editedCodes.add(code);
+      }
+    }
+    if (enabled) wanted.push({ label, selected, edited });
+  }
+  for (const [name, enabled] of Object.entries(state.trip.extraRequests || {})) {
+    const matches = extras.filter(extra => matchesNamedExtra(name, extraLabel(extra)));
+    const edited = Object.hasOwn(changed.extraRequests || {}, name);
+    if (edited) for (const extra of matches) editedCodes.add(extra.charge_code);
+    if (enabled) wanted.push({ label: name, selected: matches.length === 1 ? matches[0] : undefined, edited });
+  }
+  options.codes = [...new Set([
+    ...options.codes.filter(code => !editedCodes.has(code)),
+    ...wanted.filter(request => request.edited && request.selected).map(request => request.selected.charge_code),
+  ])];
+  options.unavailable = [...options.unavailablePlans, ...wanted.filter(request => !request.selected).map(request => request.label)];
+  options.preferences = rentalKey();
+}
+
 async function prepareOptions() {
-  const offer = current();
-  if (state.options?.offerId === offer.offer_id) return;
+  const offer = current(), preferences = rentalKey();
+  if (state.options?.offerId === offer.offer_id && state.options.preferences === preferences) return;
+  const unavailable = [];
   const draft = await api('draft', { offerId: offer.offer_id });
   const plans = list(draft.mileage, 'plans', 'mileage_plans');
-  const plan = plans.find(p => p.is_selected) || plans[0];
+  const requestedPlan = state.trip.mileage && plans.find(plan => isUnlimited(plan) === (state.trip.mileage === 'unlimited'));
+  if (state.trip.mileage && !requestedPlan) unavailable.push(state.trip.mileage + ' mileage');
+  const plan = requestedPlan || plans.find(p => p.is_selected) || plans[0];
   const protection = await api('mileage', { plan: plan?.plan_number });
   const packages = protection.packages || [];
-  const basic = packages.find(p => Number(p.price) === 0 && /no extra protection/i.test(p.name));
-  if (!basic) throw new Error('SIXT did not return the no-extra-protection option. Please try another car.');
-  const extraData = await api('protection', { packageId: basic.id });
+  const requestedProtection = PROTECTION_NAMES[state.trip.protection];
+  const requestedPackage = requestedProtection && packages.find(item => protectionName(item.name) === requestedProtection);
+  if (requestedProtection && !requestedPackage) unavailable.push(requestedProtection);
+  const selected = requestedPackage || packages.find(p => Number(p.price) === 0 && /no extra protection/i.test(p.name));
+  if (!selected) throw new Error('SIXT did not return a default protection option. Try another car.');
+  const extraData = await api('protection', { packageId: selected.id });
   const extras = list(extraData, 'addons', 'add_ons');
-  const requestedCodes = Object.entries(extraKeys).filter(([k]) => state.trip[k]).map(([key, code]) => key === 'childSeat' ? ({ baby: 'BS', child: 'CS', booster: 'BO' }[state.trip.seatType] || 'CS') : code);
-  const unavailable = requestedCodes.filter(code => !extras.some(e => e.charge_code === code));
-  state.options = { offerId: offer.offer_id, plans, plan: plan?.plan_number, packages, packageId: basic.id, extras, codes: requestedCodes.filter(code => extras.some(e => e.charge_code === code)), unavailable };
+  state.options = { offerId: offer.offer_id, plans, plan: plan?.plan_number, packages, packageId: selected.id, extras, codes: [], unavailablePlans: unavailable };
+  updateExtraChoices(state.options, state.trip);
+  state.optionsDirty = false;
   state.extrasPage = 0;
-  if (unavailable.length) throw new Error('A requested extra is unavailable on this car. Review Rental options or choose another car.');
 }
 async function chooseCar() {
   if (!current()) return;
+  if (state.availability !== availabilityKey()) return busy('Refreshing your matches', search);
   if (state.checkingReservation) {
     state.proposals[state.checkingReservation] = { offer: current(), at: now() };
     openHub('bookings'); return;
   }
-  const bounds = context().age;
-  if (bounds.max < 18) { toast('The driver needs to be at least 18. Correct an earlier answer in Context if necessary.'); return; }
-  if (bounds.min < state.quoteAge && !state.ageConfirmed) {
-    modal('A quick age check.', `<div class="age-confirm">${state.quoteAge}+</div><p>Are you at least ${state.quoteAge} years old?</p><p class="micro">This preview uses an age-${state.quoteAge} quote. The offer does not include a verified vehicle minimum. Your birth date and SIXT’s rental terms determine the final quote and eligibility.</p>`, `<button class="secondary" data-age-answer="no">Not yet</button><button class="primary" data-age-answer="yes">Yes, I am ${state.quoteAge}+</button>`);
-    return;
-  }
+  if (!hasDriverAge()) { openAgeForm(true); return; }
   await busy('Preparing your rental', async () => {
     await prepareOptions();
     if (state.optionsDirty) await applyOptions();
-    if (state.options.unavailable.length) { state.detail = 'needs'; render(); throw new Error('A requested extra is unavailable. Update your needs or choose another car.'); }
+    if (state.options.unavailable.length) {
+      state.detail = 'rental'; render();
+      throw new Error('Unavailable on this offer: ' + state.options.unavailable.join(', ') + '. Update your preferences or try another car.');
+    }
     await api('extras', { codes: state.options.codes });
     state.selected = current();
     addEvent({ kind: 'choice', preference: choiceSignal(current()) });
     state.summary = null; state.checkoutTab = 'driver'; state.driverPage = 0; show('checkout');
   });
 }
-async function ageAnswer(yes) {
-  const bounds = confirmAge(context().age, state.quoteAge, yes);
-  addEvent({ kind: 'age', threshold: state.quoteAge, yes });
+function openAgeForm(continueBooking = false) {
+  state.continueAfterAge = continueBooking;
+  modal('Driver age at pickup', `<p>SIXT uses the driver’s age to return offers and prices for the trip.</p><form id="quote-age-form" class="required-trip-form">${field('Age in years', 'driverAge', state.trip.driverAge ?? '', 'number', 'required min="18" max="99"')}<button class="primary orange full">Update quote</button></form>`, '');
+}
+
+async function submitAge(rawAge) {
+  const age = Number(rawAge);
+  if (!Number.isInteger(age) || age < 18 || age > 99) { toast('Enter an age between 18 and 99.'); return; }
+  const continueBooking = state.continueAfterAge;
+  const facts = { driverAge: age };
+  addEvent({ kind: 'manual', facts });
+  updateTrip(facts);
   $('#modal').close();
-  if (yes) { state.ageConfirmed = true; await chooseCar(); }
-  else {
-    state.ageConfirmed = false;
-    const next = [25, 23, 21, 18].find(n => n <= bounds.max);
-    if (!next) { toast('This rental needs an adult driver. Reset a mistaken age answer in Context.'); return; }
-    state.quoteAge = next;
-    await busy('Finding an age-appropriate quote', search);
-    toast(`Showing age-${next} quotes. We’ll ask you to confirm that age band when you choose.`);
-  }
+  if (state.availability !== availabilityKey() || Date.now() - state.availabilityAt >= 45 * 60 * 1000) {
+    state.requoteNote = 'Showing offers requested for a driver aged ' + age + ' at pickup.';
+    await busy('Checking offers for your age', search);
+  } else if (continueBooking && current()) await chooseCar();
+  else render();
 }
 function captureOptions() {
   const form = $('#options-form'); if (!form || !state.options) return;
@@ -368,11 +483,15 @@ async function applyOptions() {
   const extraData = await api('protection', { packageId: chosen.id });
   o.packages = protections.packages; o.packageId = chosen.id; o.extras = list(extraData, 'addons', 'add_ons');
   await api('extras', { codes: o.codes });
-  o.unavailable = [];
+  o.unavailable = []; o.unavailablePlans = [];
   state.optionsDirty = false;
-  const facts = Object.fromEntries(Object.entries(extraKeys).map(([key, code]) => [key, o.codes.includes(code) || (key === 'childSeat' && o.codes.some(c => ['BS', 'BO'].includes(c)))]));
+  const facts = Object.fromEntries(Object.entries(extraKeys).map(([key, code]) => [key, key === 'winterTires' ? o.extras.some(extra => winterTyres(extra) && o.codes.includes(extra.charge_code)) : o.codes.includes(code) || (key === 'childSeat' && o.codes.some(c => ['BS', 'BO'].includes(c)))]));
   if (facts.childSeat) facts.seatType = o.codes.includes('BS') ? 'baby' : o.codes.includes('BO') ? 'booster' : 'child';
-  addEvent({ kind: 'manual', facts }); updateTrip(facts);
+  facts.extraRequests = Object.fromEntries(Object.keys(state.trip.extraRequests || {}).map(name => [name, o.extras.some(extra => o.codes.includes(extra.charge_code) && matchesNamedExtra(name, extraLabel(extra)))]));
+  const plan = o.plans.find(item => String(item.plan_number) === String(o.plan));
+  if (plan) facts.mileage = isUnlimited(plan) ? 'unlimited' : 'limited';
+  facts.protection = Object.keys(PROTECTION_NAMES).find(key => PROTECTION_NAMES[key] === protectionName(chosen.name)) || '';
+  addEvent({ kind: 'manual', facts }); updateTrip(facts); o.preferences = rentalKey();
   state.summary = null; render(); toast('Rental options saved. The final price will include these choices.');
 }
 async function submitDriver(form) {
@@ -389,7 +508,7 @@ async function submitDriver(form) {
       }
     }
     if (result.requoteAge !== undefined) {
-      state.quoteAge = result.requoteAge; state.ageConfirmed = true;
+      updateTrip({ driverAge: result.requoteAge });
       state.requoteNote = `Your birth date gives age ${result.requoteAge} at pickup. These are fresh quotes for that exact age; please choose again.`;
       await search(); return;
     }
@@ -498,13 +617,13 @@ const actions = {
   },
   'prev-car': () => switchCar(state.index - 1), 'next-car': () => switchCar(state.index + 1),
   'toggle-details': () => { state.detail = state.detail ? '' : 'trip'; render(); },
-  'age-info': () => modal('A clear age check.', `<p>These prices were requested for a driver aged ${state.quoteAge}. This is a <strong>quote age, not a verified minimum age for this car</strong>.</p><p>SIXT’s offer feed does not provide that minimum. We ask for your confirmation when you choose, then verify your birth date before the final quote.</p>`),
+  'age-info': () => openAgeForm(),
   choose: chooseCar,
   'load-options': () => busy('Loading mileage, protection and extras', async () => { await prepareOptions(); render(); }),
   'back-cars': () => { state.detail = ''; show('cars'); },
   'driver-back': () => { Object.assign(state.driver, Object.fromEntries(new FormData($('#driver-form')))); state.driverPage = 0; render(); },
   'demo-driver': () => {
-    const y = Number(state.trip.pickupDate.slice(0, 4)) - state.quoteAge;
+    const y = Number(state.trip.pickupDate.slice(0, 4)) - quoteAge();
     Object.assign(state.driver, { first_name: 'Alex', last_name: 'Demo', email: 'alex.demo@example.com', phone_number: '+4915112345678', date_of_birth: `${y}-01-01`, street: 'Teststrasse 1', city: 'Munich', zip_code: '80331', country_code: 'DE' }); render();
   },
   'review-next': () => { state.reviewPage = Math.min((state.reviewPage || 0) + 1, Math.max(1, Math.ceil(state.summary.terms.length / 2))); render(); },
@@ -513,13 +632,19 @@ const actions = {
   record: recordVoice,
   upload: () => $('#attachment-input').click(),
   'remove-attachment': () => { state.attachment = null; renderHub(); },
-  'clear-age': () => { memory.events = memory.events.filter(e => e.kind !== 'age'); state.ageConfirmed = false; state.quoteAge = 25; persist(); renderHub(); },
+  'clear-age': () => {
+    memory.events = memory.events.filter(e => e.kind !== 'age').map(e => {
+      const facts = { ...e.facts }; delete facts.driverAge; return { ...e, facts };
+    });
+    updateTrip({ driverAge: '' }); state.offers = []; state.availability = null; state.summary = null;
+    persist(); show('home'); renderHub();
+  },
   'forget-all': () => modal('Forget this device’s story?', '<p>This deletes your local messages, attachments, preferences and saved reservation references. Existing SIXT reservations are not cancelled.</p>', '<button class="secondary" data-action="close-modal">Keep my story</button><button class="primary" data-action="confirm-forget">Forget everything</button>'),
   'confirm-forget': async () => {
     memory.events = []; memory.reservations = []; memory.swaps = []; persist();
     transientMedia.clear(); await mediaStore('clear').catch(() => {});
     state.attachment = null; state.editId = null; state.compose = ''; state.text = ''; state.confirmation = null; state.proposals = {}; state.historyPage = 0; state.memoryPage = 0; state.bookingPage = 0;
-    state.quoteAge = 25; state.ageConfirmed = false; state.driver = {}; state.options = null; state.summary = null; resetTrip();
+    state.driver = {}; state.options = null; state.summary = null; resetTrip();
     $('#modal').close(); closeHub(); show('home'); toast('Your story and saved media have been removed from this device.');
   },
   'seed-demo': seedDemo,
@@ -543,7 +668,6 @@ document.addEventListener('click', async event => {
     else if (d.hub) { if (state.recording) { toast('Stop recording before switching tabs.'); return; } state.drawer = d.hub; renderHub(); }
     else if (d.checkout) { if ($('#driver-form')) Object.assign(state.driver, Object.fromEntries(new FormData($('#driver-form')))); state.checkoutTab = d.checkout; render(); }
     else if (d.branch !== undefined) await busy('Checking the pickup branch', () => selectBranch(Number(d.branch)));
-    else if (d.ageAnswer) await ageAnswer(d.ageAnswer === 'yes');
     else if (d.edit) await editMessage(d.edit);
     else if (d.delete) {
       const e = memory.events.find(e => e.id === d.delete);
@@ -585,7 +709,7 @@ document.addEventListener('submit', async event => {
       if (days.returnDate <= days.pickupDate) throw new Error('Choose a last rental day after the first rental day.');
       addEvent({ kind: 'manual', facts }); updateTrip(facts); state.requoteNote = ''; $('#modal').close(); await busy('Finding your three ways to go', search);
     } else if (form.id === 'trip-form' || form.id === 'needs-form') {
-      const facts = cleanFacts(form.id === 'needs-form' ? { ...data, ...Object.fromEntries(['automatic', 'electric', ...Object.keys(extraKeys)].map(k => [k, new FormData(form).has(k)])) } : data);
+      const facts = cleanFacts(form.id === 'needs-form' ? { ...data, automatic: data.transmission === 'automatic', manual: data.transmission === 'manual', ...Object.fromEntries(['electric', ...Object.keys(extraKeys)].map(k => [k, Boolean(data[k])])) } : data);
       addEvent({ kind: 'manual', facts }); updateTrip(facts); state.requoteNote = ''; await busy('Updating your matches', search);
     } else if (form.id === 'image-review') {
       const entry = memory.events.find(e => e.id === state.reviewImageId);
@@ -593,6 +717,7 @@ document.addEventListener('submit', async event => {
       if (entry) addEvent({ ...entry, facts, reviewed: true });
       updateTrip(facts); $('#modal').close(); await busy('Checking cars for your journey', search);
     } else if (form.id === 'options-form') await busy('Applying your rental options', applyOptions);
+    else if (form.id === 'quote-age-form') await submitAge(data.driverAge);
     else if (form.id === 'driver-form') await submitDriver(form);
     else if (form.id === 'confirm-form') await confirmReservation();
   } catch (e) { toast(e.message); }
@@ -638,7 +763,5 @@ document.addEventListener('change', async event => {
 $('#hub').addEventListener('cancel', event => { if (state.recording) { event.preventDefault(); toast('Stop recording first.'); } });
 $('#hub').addEventListener('close', () => { state.drawer = ''; clearURLs(); });
 window.addEventListener('pagehide', () => { recordStream?.getTracks().forEach(t => t.stop()); speech?.stop(); clearTimeout(recordTimer); });
-const bounds = context().age;
-state.quoteAge = bounds.min >= 25 ? bounds.min : [25, 23, 21, 18].find(n => n <= bounds.max) || 18;
 fetch('/api/health').then(r => r.json()).then(d => { state.ai = d.ai; }).catch(() => toast('Cannot reach the app server. Please refresh.'));
 render();

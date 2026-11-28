@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { memoryFrom, replaceEntry, confirmAge, choiceSignal, threeMatches, extractLocal, mismatches, ageOn, swapCandidate, respondSwap, cleanFacts, missingTripFields, intakePrompt } from '../public/context.js';
+import { memoryFrom, replaceEntry, confirmAge, choiceSignal, threeMatches, extractLocal, mismatches, ageOn, swapCandidate, respondSwap, cleanFacts, missingTripFields, intakePrompt, withReturnStation } from '../public/context.js';
 const at = '2026-11-28T12:00:00.000Z';
 const offer = (id, seats, bags, price) => ({ offer_id: id, passengers_count: seats, bags_count: bags, body_style: 'Estate', transmission_type: 'automatic', price_total: { display_amount: { value: price } }, price_per_day: { display_amount: { value: price / 2, currency_code: 'EUR' } } });
 test('editing replaces old evidence and deleted facts, without duplicating history', () => {
@@ -38,12 +38,76 @@ test('three suggestions are distinct and use a choice preference without inventi
   assert.equal(threeMatches([cars[0], cars[0]]).length, 1);
   assert.deepEqual(threeMatches([]), []);
 });
+test('BMW trims share a card and distinct alternatives fill remaining positions', () => {
+  const car = (id, title, body, price) => ({ ...offer(id, 7, 4, price), title, body_style: body });
+  const cars = [
+    car('bmw-expensive', 'BMW X7', 'SUV', 518),
+    car('bmw-performance', 'BMW X7 M60', 'SUV', 1492),
+    car('bmw-best', 'BMW X7', 'SUV', 360),
+    car('van', 'Peugeot Rifter', 'Van', 234),
+    car('other-suv', 'Volvo XC90', 'SUV', 410),
+  ];
+  assert.deepEqual(threeMatches(cars, {}, 'BMW').map(o => o.offer_id), ['bmw-best', 'other-suv', 'van']);
+  assert.deepEqual(threeMatches(cars.slice(0, 3), {}, 'BMW').map(o => o.offer_id), ['bmw-best']);
+  assert.equal(threeMatches(cars, {}, 'Porsche')[0].offer_id, 'van');
+});
 test('basic extraction is explicit, respects negation and does not invent a family or dates', () => {
   assert.deepEqual(extractLocal('Three friends, two bags, leaving from Munich Airport.'), { passengers: 3, bags: 2, pickup: 'Munich Airport' });
   assert.deepEqual(extractLocal('No child seat. An automatic please.'), { automatic: true, childSeat: false });
   assert.deepEqual(extractLocal('Two people, one bag.'), { passengers: 2, bags: 1 });
   assert.deepEqual(extractLocal('A family hike in Switzerland.'), { destination: 'Switzerland' });
   assert.deepEqual(extractLocal('From Rome to Berlin tomorrow. I will return the car in two days.', new Date('2026-11-28T12:00:00Z')), { pickup: 'Rome', return: 'Berlin', pickupDate: '2026-11-29', returnDate: '2026-11-30' });
+});
+test('Düsseldorf prompt yields Berlin-local dates and times and defaults to the pickup station', () => {
+  const saturday = new Date('2026-11-28T21:00:00+01:00');
+  const prompt = 'I would like to rent an SUV from Düsseldorf Airport next monday on 8 am. I will return it by Thursday 2pm. We might need more than 5 seats. And it should have winter wheels.';
+  const rental = withReturnStation(extractLocal(prompt, saturday));
+  assert.deepEqual(rental, { pickup: 'Düsseldorf Airport', return: '@pickup', pickupDate: '2026-11-30', returnDate: '2026-12-03', pickupTime: '08:00', returnTime: '14:00', passengers: 6, winterTires: true, vehicleCategory: 'suv' });
+  assert.deepEqual(missingTripFields(rental), []);
+});
+test('prompts extract seating counts and booking preferences from ordinary wording', () => {
+  assert.deepEqual(extractLocal('I want 7 seats.'), { passengers: 7 });
+  assert.deepEqual(extractLocal('A seven-seater with two big suitcases.'), { passengers: 7, bags: 2 });
+  assert.deepEqual(extractLocal('Room for six and a booster seat.'), { passengers: 6, childSeat: true, seatType: 'booster' });
+  assert.deepEqual(extractLocal('Manual minivan with unlimited mileage and smart protection.'), { manual: true, automatic: false, vehicleCategory: 'minivan', mileage: 'unlimited', protection: 'smart' });
+  assert.deepEqual(extractLocal('Remove the child seat. We won’t need a second driver. No snow chains.'), { childSeat: false, additionalDriver: false, snowChains: false });
+});
+test('named add-on prompts update one option while keeping the others', () => {
+  const additions = extractLocal('Activate GPS and add roadside assistance.');
+  const removal = extractLocal('Turn off GPS.');
+  assert.deepEqual(additions.extraRequests, { gps: true, 'roadside assistance': true });
+  assert.deepEqual(removal.extraRequests, { gps: false });
+  const events = [additions, removal].map(facts => ({ kind: 'text', facts, at }));
+  assert.deepEqual(memoryFrom(events).facts.extraRequests, { gps: false, 'roadside assistance': true });
+});
+test('a make request is extracted and can be cleared explicitly', () => {
+  assert.deepEqual(extractLocal('I want a bmw with seven seats.'), { passengers: 7, vehicleMake: 'BMW' });
+  assert.deepEqual(extractLocal('Any make is fine.'), { vehicleMake: '' });
+  assert.deepEqual(extractLocal('A minivan is fine.'), { vehicleCategory: 'minivan' });
+  assert.deepEqual(extractLocal('I’d prefer a Škoda.'), { vehicleMake: 'Škoda' });
+  assert.deepEqual(extractLocal('Pick up at BMW Welt.').vehicleMake, undefined);
+});
+test('exact driver ages are extracted separately from capacity and age-band questions', () => {
+  assert.deepEqual(extractLocal('I’m 21. We need 7 seats.'), { driverAge: 21, passengers: 7 });
+  assert.deepEqual(extractLocal('I’ll be 19 at pickup.'), { driverAge: 19 });
+  assert.deepEqual(extractLocal('The driver is 18 years old.'), { driverAge: 18 });
+  assert.deepEqual(extractLocal('We have a 22-year-old driver.'), { driverAge: 22 });
+  assert.equal(extractLocal('I am 25+').driverAge, undefined);
+  assert.equal(extractLocal('My daughter is 12 years old.').driverAge, undefined);
+  assert.equal(extractLocal('Do I have to be 25 to rent this?').driverAge, undefined);
+});
+test('mixed dates and times preserve an explicit one-way station or ask when it is unnamed', () => {
+  const saturday = new Date('2026-11-28T21:00:00+01:00');
+  const oneWay = withReturnStation(extractLocal('Pick up at Düsseldorf Airport on 30.11.2026 at 08:00 and drop it off at Cologne Bonn Airport on 3 December at 2 pm.', saturday));
+  assert.deepEqual(oneWay, { pickup: 'Düsseldorf Airport', return: 'Cologne Bonn Airport', pickupDate: '2026-11-30', returnDate: '2026-12-03', pickupTime: '08:00', returnTime: '14:00' });
+  const unnamed = withReturnStation(extractLocal('Pick up at Düsseldorf Airport next Monday and return it elsewhere on Thursday.', saturday));
+  assert.deepEqual(missingTripFields(unnamed), ['return']);
+});
+test('relative dates use the calendar day in Germany after local midnight', () => {
+  const mondayInGermany = new Date('2026-11-29T23:30:00Z');
+  const rental = extractLocal('Pick up at Munich Airport today and return tomorrow.', mondayInGermany);
+  assert.equal(rental.pickupDate, '2026-11-30');
+  assert.equal(rental.returnDate, '2026-12-01');
 });
 test('intake only asks for missing quote essentials and changes the muted example', () => {
   const empty = intakePrompt({});

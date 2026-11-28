@@ -1,3 +1,5 @@
+import { cleanFacts, offerMatchesMake } from './public/context.js';
+
 export function validateTrip(input) {
   const trip = {
     pickup: String(input.pickup || '').trim(),
@@ -10,7 +12,10 @@ export function validateTrip(input) {
     bags: Number(input.bags || 0),
     age: Number(input.age ?? 18),
     automatic: input.automatic === true,
+    manual: input.manual === true && input.automatic !== true,
     electric: input.electric === true,
+    vehicleCategory: typeof input.vehicleCategory === 'string' ? input.vehicleCategory : '',
+    vehicleMake: cleanFacts({ vehicleMake: input.vehicleMake }).vehicleMake || '',
   };
   if (!trip.pickup || !trip.return || trip.pickup.length > 200 || trip.return.length > 200) throw new Error('Choose pickup and return locations.');
   for (const date of [trip.pickupDate, trip.returnDate]) {
@@ -19,7 +24,7 @@ export function validateTrip(input) {
   for (const time of [trip.pickupTime, trip.returnTime]) if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error('Choose a valid pickup and return time.');
   if (Date.parse(`${trip.returnDate}T${trip.returnTime}`) <= Date.parse(`${trip.pickupDate}T${trip.pickupTime}`)) throw new Error('Return must be after pickup.');
   for (const [field, min, max] of [['passengers', 1, 9], ['bags', 0, 20], ['age', 18, 99]]) {
-    if (!Number.isInteger(trip[field]) || trip[field] < min || trip[field] > max) throw new Error(`Check the ${field} value.`);
+    if (!Number.isInteger(trip[field]) || trip[field] < min || trip[field] > max) throw new Error('Enter ' + field + ' between ' + min + ' and ' + max + '.');
   }
   return trip;
 }
@@ -39,7 +44,9 @@ export function validateConfirmation(summary, data) {
 export function rankOffers(offers, trip) {
   return offers.filter(o => o.passengers_count >= trip.passengers && o.bags_count >= trip.bags)
     .filter(o => !trip.automatic || o.transmission_type === 'automatic')
+    .filter(o => !trip.manual || o.transmission_type === 'manual')
     .filter(o => !trip.electric || o.is_electric)
+    .filter(o => offerMatchesMake(o, trip.vehicleMake))
     .sort((a, b) => Number(a.price_total?.display_amount?.value ?? Infinity) - Number(b.price_total?.display_amount?.value ?? Infinity));
 }
 
