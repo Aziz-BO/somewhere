@@ -1,6 +1,7 @@
-import { cleanFacts, preferenceFacts, memoryFrom, replaceEntry, choiceSignal, threeMatches, mismatches, extractLocal, swapCandidate, respondSwap, intakePrompt, missingTripFields, withReturnStation, SAME_STATION, PROTECTION_NAMES, matchesNamedExtra, offerMatchesMake, confirmAge } from './context.js';
+import { cleanFacts, preferenceFacts, memoryFrom, replaceEntry, choiceSignal, threeMatches, mismatches, extractLocal, parseVehicleOpinions, vehicleMatchesTarget, swapCandidate, respondSwap, intakePrompt, missingTripFields, withReturnStation, SAME_STATION, PROTECTION_NAMES, matchesNamedExtra, offerMatchesMake, confirmAge } from './context.js';
 import { loadMemory, saveMemory, mediaStore, loadProfiles } from './storage.js';
 import { currentUser, signIn, signOut } from './auth.js';
+import { readPdfEvidence } from './documents.js';
 
 const $ = s => document.querySelector(s);
 document.body.classList.toggle('phone-preview', new URLSearchParams(window.location.search).has('phone-preview'));
@@ -79,9 +80,12 @@ function addEvent(entry) {
 }
 function resetTrip() {
   state.searchRetryable = false; state.requiredTripFields = []; state.requiredTripStep = 0; state.lastSubmittedPrompt = '';
+  state.documentSummary = null;
   state.tripId = newId(); state.firstVerifiedAge = null; state.preferenceEdits = {}; state.trip = { ...defaults, ...(savedProfileAge() ? { driverAge: savedProfileAge() } : {}) }; state.addonCodes = []; state.addonTouched = false;
   const saved = context();
-  updateTrip({ ...saved.facts, ...(saved.brands.preferred ? { vehicleMake: saved.brands.preferred } : {}) }); state.preferenceEdits = {};
+  const preferred = [...saved.vehicleOpinions.liked].reverse().concat(saved.facts.vehicleMake || [], saved.brands.preferred || [])
+    .find(name => !saved.vehicleOpinions.disliked.some(avoid => vehicleMatchesTarget({ title: name }, avoid)));
+  updateTrip({ ...saved.facts, vehicleMake: preferred || '' }); state.preferenceEdits = {};
 }
 function notePreferenceEdits(recognized, previous) {
   const edits = preferenceFacts(recognized);
@@ -132,7 +136,7 @@ const minimumAge = offer => {
     || /PREMIUM|LUXURY/i.test(String(offer?.group_type || offer?.body_style || ''));
   return premium ? 25 : 21;
 };
-const availabilityKey = () => JSON.stringify(['pickup', 'return', 'pickupDate', 'returnDate', 'pickupTime', 'returnTime', 'passengers', 'bags', 'automatic', 'manual', 'electric', 'vehicleCategory', 'vehicleMake'].map(key => state.trip[key]).concat(quoteAge()));
+const availabilityKey = () => JSON.stringify(['pickup', 'return', 'pickupDate', 'returnDate', 'pickupTime', 'returnTime', 'passengers', 'bags', 'automatic', 'manual', 'electric', 'vehicleCategory', 'vehicleMake'].map(key => state.trip[key]).concat(quoteAge(), context().vehicleOpinions));
 const rentalKey = () => JSON.stringify([...Object.keys(extraKeys).map(key => state.trip[key]), state.trip.seatType, state.trip.mileage, state.trip.protection,
   Object.entries(state.trip.extraRequests || {}).filter(([, enabled]) => enabled).sort(([a], [b]) => a.localeCompare(b))]);
 resetTrip();
@@ -207,7 +211,15 @@ function home() {
   const composer = `<form id="intent-form" class="trip-composer"><label class="sr-only" for="intent">Tell us about your trip</label><textarea id="intent" name="intent" maxlength="2000" placeholder="Tell us your plans, or record a voice note.">${escape(state.text)}</textarea>${attachmentReady}<div class="intent-actions"><div class="intent-tools">${voicePill}<button type="button" class="prompt-upload" data-action="upload-intent" aria-label="Attach an image, PDF or text document">↥</button><input type="file" id="intent-attachment-input" accept="image/png,image/jpeg,image/webp,application/pdf,text/plain" hidden></div><button class="primary" type="submit" ${state.recording && state.recordingTarget === 'intent' ? 'disabled' : ''}>Find my way <span>↗</span></button></div></form>`;
   const retryNotice = state.searchRetryable && !state.branches.length && !state.requiredTripFields.length && !missingTripFields(state.trip).length
     ? `<div class="search-retry"><span>Your pickup, return and dates are saved for this search.</span><button type="button" class="secondary" data-action="retry-trip">Try this trip again</button></div>` : '';
-  return `<section class="hero"><div class="hero-copy"><h1 class="hero-title">Your trip starts here.</h1><p>${escape(heroPrompt)}</p>${composer}${retryNotice}${inlineTripQuestions()}${stationChoice}<div class="suggestions"><button data-preset="Two people, one bag. A weekend away.">Weekend away ↗</button><button data-preset="An electric car for a city break.">Go electric ↗</button></div><p class="micro">${missingTripFields(state.trip).length ? 'Share only what is needed for this rental. Add a voice note, image or document.' : 'Ready to find your three ways to go.'}</p></div><div class="hero-art" aria-hidden="true"><img src="${photo}" alt=""></div>${fleetLoop()}</section>`;
+  return `<section class="hero"><div class="hero-copy"><h1 class="hero-title">Your trip starts here.</h1><p>${escape(heroPrompt)}</p>${composer}${retryNotice}${journeyEvidenceCard()}${inlineTripQuestions()}${stationChoice}<div class="suggestions"><button data-preset="Two people, one bag. A weekend away.">Weekend away ↗</button><button data-preset="An electric car for a city break.">Go electric ↗</button></div><p class="micro">${missingTripFields(state.trip).length ? 'Share only what is needed for this rental. Add a voice note, image or document.' : 'Ready to find your three ways to go.'}</p></div><div class="hero-art" aria-hidden="true"><img src="${photo}" alt=""></div>${fleetLoop()}</section>`;
+}
+function journeyEvidenceCard() {
+  const summary = state.documentSummary;
+  if (!summary) return '';
+  const items = [['pickup', 'Pick up'], ['return', 'Drop off'], ['pickupDate', 'Travel day'], ['pickupTime', 'Departure time']]
+    .filter(([key]) => summary.facts[key])
+    .map(([key, label]) => `<span><small>${label}</small><strong>${escape(summary.facts[key] === SAME_STATION ? 'Same station' : summary.facts[key])}</strong></span>`).join('');
+  return `<section class="journey-evidence" aria-label="Details read from your upload"><div class="journey-evidence-head"><div><p class="eyebrow">Your uploaded journey</p><strong>${escape(summary.name)}</strong></div><button type="button" class="link-button" data-action="edit-document-trip">Edit details</button></div>${items ? `<div class="journey-evidence-facts">${items}</div>` : `<p>We could not read clear trip details from this file. Add them below.</p>`}<p class="micro">${items ? 'These are suggestions from the file. We will ask for anything still missing.' : summary.read ? 'Try a clearer file, or enter the missing details below.' : 'Automatic file reading is unavailable. Add the trip details below.'}</p></section>`;
 }
 function tripLine() { return `${escape(state.location?.title || state.trip.pickup)} → ${escape(state.returnLocation?.title || (state.trip.return === SAME_STATION ? state.trip.pickup : state.trip.return))} · ${escape(state.trip.pickupDate?.slice(5) || '')} — ${escape(state.trip.returnDate?.slice(5) || '')}`; }
 function defaultAddonsFromTrip() {
@@ -235,7 +247,7 @@ function cars() {
   const o = current();
   const make = state.trip.vehicleMake;
   const label = o && make && !offerMatchesMake(o, make) ? 'Alternative to ' + make : state.index === 0 ? 'Best match' : '';
-  return `<section class="stage ${o && !state.detail ? 'stage-with-addons' : ''}"><div class="stage-heading"><button class="quiet" data-action="home" aria-label="Back to opening prompt">←</button><div>${step(2)}<p class="micro">${tripLine()}</p></div><span class="counter">${state.offers.length ? `${state.index + 1} / ${state.offers.length}` : '0 matches'}</span></div>${state.requoteNote ? `<div class="notice">${escape(state.requoteNote)}</div>` : ''}<article class="ride" aria-label="Car choices">${state.detail ? details() : o ? `<div class="ride-visual addon-drop-target" id="swipe-area" tabindex="0" aria-label="${escape(o.title)}. Swipe left or right, or use the arrow buttons.">${label ? `<div class="ride-label">${escape(label)}</div>` : ''}<span class="age-badge" aria-label="Minimum driver age ${minimumAge(o)}"><span>Age<br>allowed</span><strong>${minimumAge(o)}<em>+</em></strong></span><div class="car-orbit"></div><img src="${escape(imageFor(o))}" alt="${escape(o.title)}"><div class="swipe-controls"><button class="round" data-action="prev-car" aria-label="Previous car" ${state.index === 0 ? 'disabled' : ''}>←</button><div class="dots">${state.offers.map((_, i) => `<button data-car="${i}" aria-label="Show car ${i + 1}" aria-current="${i === state.index ? 'true' : 'false'}"></button>`).join('')}</div><button class="round" data-action="next-car" aria-label="Next car" ${state.index === state.offers.length - 1 ? 'disabled' : ''}>→</button></div></div>${selectedAddonChips()}<div class="ride-title"><h1>${escape(o.title)}</h1><p class="micro">Or similar · ${o.passengers_count} seats${state.trip.bags > 0 ? ` · ${o.bags_count} ${o.bags_count === 1 ? 'bag' : 'bags'}` : ''} · ${escape(o.transmission_display || o.transmission_type)}</p></div>` : `<div class="empty"><span class="large-symbol">↗</span><h1>A small change<br>of plans.</h1><p>SIXT returned no cars that match your trip at age ${quoteAge()}.</p><button class="secondary" data-detail="trip">Adjust the trip</button>${state.checkingReservation ? '<button class="quiet" data-action="swap-fallback">Explore a swap demo</button>' : ''}</div>`}<div class="ride-bottom">${o ? `<div class="price-line"><div><strong>${money(o.price_per_day)}</strong><span> / day</span></div><p>${money(o.price_total)} trip total<br><small>Before optional extras</small></p></div>` : ''}<button class="detail-toggle" data-action="toggle-details" aria-expanded="${Boolean(state.detail)}">${state.detail ? 'Back to car ⌃' : 'Details & preferences ⌄'}</button><button class="primary orange" data-action="choose" ${!o ? 'disabled' : ''}>${state.checkingReservation ? 'Review replacement proposal' : 'Choose this car'} <span>→</span></button></div></article>${o && !state.detail ? addonPicker() : ''}<div class="stage-note">Confirm the driver’s age after choosing a car.</div></section>`;
+  return `<section class="stage ${o && !state.detail ? 'stage-with-addons' : ''}"><div class="stage-heading"><button class="quiet" data-action="home" aria-label="Back to opening prompt">←</button><div>${step(2)}<p class="micro">${tripLine()}</p></div><span class="counter">${state.offers.length ? `${state.index + 1} / ${state.offers.length}` : '0 matches'}</span></div>${state.requoteNote ? `<div class="notice">${escape(state.requoteNote)}</div>` : ''}<article class="ride" aria-label="Car choices">${state.detail ? details() : o ? `<div class="ride-visual addon-drop-target" id="swipe-area" tabindex="0" aria-label="${escape(o.title)}. Swipe left or right, or use the arrow buttons.">${label ? `<div class="ride-label">${escape(label)}</div>` : ''}<span class="age-badge" aria-label="Minimum driver age ${minimumAge(o)}"><span>Age<br>allowed</span><strong>${minimumAge(o)}<em>+</em></strong></span><div class="car-orbit"></div><img src="${escape(imageFor(o))}" alt="${escape(o.title)}"><div class="swipe-controls"><button class="round" data-action="prev-car" aria-label="Previous car" ${state.index === 0 ? 'disabled' : ''}>←</button><div class="dots">${state.offers.map((_, i) => `<button data-car="${i}" aria-label="Show car ${i + 1}" aria-current="${i === state.index ? 'true' : 'false'}"></button>`).join('')}</div><button class="round" data-action="next-car" aria-label="Next car" ${state.index === state.offers.length - 1 ? 'disabled' : ''}>→</button></div></div>${selectedAddonChips()}<div class="ride-title"><h1>${escape(o.title)}</h1><p class="micro">Or similar · ${o.passengers_count} seats${state.trip.bags > 0 ? ` · ${o.bags_count} ${o.bags_count === 1 ? 'bag' : 'bags'}` : ''} · ${escape(o.transmission_display || o.transmission_type)}</p></div>` : `<div class="empty"><span class="large-symbol">↗</span><h1>A small change<br>of plans.</h1><p>${context().vehicleOpinions.disliked.length ? 'No cars remain after your never-show preferences. Change them in your story or adjust this trip.' : `SIXT returned no cars that match your trip at age ${quoteAge()}.`}</p><button class="secondary" data-detail="trip">Adjust the trip</button>${state.checkingReservation ? '<button class="quiet" data-action="swap-fallback">Explore a swap demo</button>' : ''}</div>`}<div class="ride-bottom">${o ? `<div class="price-line"><div><strong>${money(o.price_per_day)}</strong><span> / day</span></div><p>${money(o.price_total)} trip total<br><small>Before optional extras</small></p></div>` : ''}<button class="detail-toggle" data-action="toggle-details" aria-expanded="${Boolean(state.detail)}">${state.detail ? 'Back to car ⌃' : 'Details & preferences ⌄'}</button><button class="primary orange" data-action="choose" ${!o ? 'disabled' : ''}>${state.checkingReservation ? 'Review replacement proposal' : 'Choose this car'} <span>→</span></button></div></article>${o && !state.detail ? addonPicker() : ''}<div class="stage-note">Confirm the driver’s age after choosing a car.</div></section>`;
 }
 function details() {
   const tab = state.detail;
@@ -311,9 +323,14 @@ function composer() {
   const example = refining ? 'We need 7 seats and a booster seat.' : 'Plans changed? Tell me. Or add a screenshot…';
   return `<form id="message-form" class="hub-composer"><div class="compose-status">${state.editId ? 'Editing replaces the previous message.' : 'Saved on this device. You can edit or remove any message.'}</div>${attachment ? `<div class="attachment-ready">${attachment.kind === 'voice' ? 'Voice note ready' : escape(attachment.name)} <button type="button" class="link-button" data-action="remove-attachment">Remove</button></div>` : ''}<label class="sr-only" for="message">${refining ? 'Update your rental' : 'Add text or edit your voice transcript'}</label><textarea id="message" name="message" maxlength="2000" placeholder="${escape(example)}">${escape(state.compose)}</textarea><div class="composer-actions"><div><button type="button" class="round ${state.recording ? 'recording' : ''}" data-action="record" aria-label="${state.recording ? 'Stop voice recording' : 'Record a voice note'}">${state.recording ? '■' : '●'}</button><button type="button" class="round" data-action="upload" aria-label="Upload a trip image or document">↥</button><input type="file" id="attachment-input" accept="image/png,image/jpeg,image/webp,application/pdf,text/plain" hidden></div><button class="primary" ${state.recording ? 'disabled' : ''}>${state.editId ? 'Save & update ↗' : refining ? 'Send' : 'Update my trip ↗'}</button></div><p class="micro">${state.recording ? 'Recording… tap ■ to stop. Maximum 60 seconds.' : 'Voice notes, images and documents stay with this trip.'}</p></form>`;
 }
+function vehicleOpinionRows(ctx) {
+  const { liked, disliked } = ctx.vehicleOpinions;
+  if (!liked.length && !disliked.length) return '';
+  return `<div class="vehicle-opinion-summary"><p><strong>Prioritize</strong><span>${escape(liked.join(', ') || 'None')}</span></p><p><strong>Never show</strong><span>${escape(disliked.join(', ') || 'None')}</span></p></div>`;
+}
 function memoryView() {
   const ctx = context(), rows = Object.entries(ctx.facts);
-  return `<p class="micro">Trip facts and choice preferences, saved on this browser. No assumptions about wealth or family.</p><div class="memory-rows">${rows.slice(state.memoryPage * 5, state.memoryPage * 5 + 5).map(([key, value]) => `<div class="memory-row"><div><strong>${escape(labels[key] || (key === 'extraRequests' ? 'Add-ons' : key))}</strong><small>${escape(ctx.evidence[key].source)} · ${escape(formatFact(key, value))}</small></div><button class="link-button" data-forget="${key}">Forget</button></div>`).join('') || '<p>No trip facts yet.</p>'}</div>${pager('memory', state.memoryPage, rows.length, 5)}${ctx.preferences.category ? `<p class="micro">Last choice: ${escape(ctx.preferences.category)} · ${escape(ctx.preferences.transmission || '')} · ${escape(ctx.preferences.dailyPrice)} ${escape(ctx.preferences.currency)}/day. Used to rank, not exclude.</p>` : ''}<div class="row"><p class="micro">Age: ${ctx.age.min ? `${ctx.age.min}+` : 'unconfirmed'}${ctx.age.max < 99 ? `, under ${ctx.age.max + 1}` : ''}</p><button class="link-button" data-action="clear-age">Reset age answers</button></div><label class="consent"><input type="checkbox" id="remember" ${memory.remember ? 'checked' : ''}><span>Remember on this device</span></label><button class="secondary full" data-action="forget-all">Forget my story and attachments</button><p class="micro">To edit a fact, edit its message in Story or use the car’s Details.</p>`;
+  return `<p class="micro">Trip facts and choice preferences, saved on this browser. No assumptions about wealth or family.</p><div class="memory-rows">${rows.slice(state.memoryPage * 5, state.memoryPage * 5 + 5).map(([key, value]) => `<div class="memory-row"><div><strong>${escape(labels[key] || (key === 'extraRequests' ? 'Add-ons' : key))}</strong><small>${escape(ctx.evidence[key].source)} · ${escape(formatFact(key, value))}</small></div><button class="link-button" data-forget="${key}">Forget</button></div>`).join('') || '<p>No trip facts yet.</p>'}</div>${pager('memory', state.memoryPage, rows.length, 5)}${vehicleOpinionRows(ctx)}${ctx.preferences.category ? `<p class="micro">Last choice: ${escape(ctx.preferences.category)} · ${escape(ctx.preferences.transmission || '')} · ${escape(ctx.preferences.dailyPrice)} ${escape(ctx.preferences.currency)}/day. Used to rank, not exclude.</p>` : ''}<div class="row"><p class="micro">Age: ${ctx.age.min ? `${ctx.age.min}+` : 'unconfirmed'}${ctx.age.max < 99 ? `, under ${ctx.age.max + 1}` : ''}</p><button class="link-button" data-action="clear-age">Reset age answers</button></div><label class="consent"><input type="checkbox" id="remember" ${memory.remember ? 'checked' : ''}><span>Remember on this device</span></label><button class="secondary full" data-action="forget-all">Forget my story and attachments</button><p class="micro">To edit a fact, edit its message in Story or use the car’s Details.</p>`;
 }
 function bookingsView() {
   const bookings = memory.reservations.filter(b => b.customer === state.demoCustomer);
@@ -456,8 +473,8 @@ function adminDashboard(selectedUser = '') {
     const ctx = memoryFrom(profile.events || []);
     const age = ctx.age.min ? `${ctx.age.min}+${ctx.age.max < 99 ? ` · under ${ctx.age.max + 1}` : ''}` : 'Not confirmed';
     const trips = (profile.reservations || []).filter(reservation => !reservation.demo).length;
-    return `<tr class="${username === selected ? 'is-selected' : ''}"><td><button class="admin-user-link" data-admin-user="${escape(username)}">${escape(account.displayName || username)}</button></td><td>${escape(account.gender || 'Not shared')}</td><td>${escape(age)}</td><td>${trips}</td><td>${escape(ctx.brands.preferred || '—')}</td></tr>`;
-  }).join('') || '<tr><td colspan="5">No local user profiles yet.</td></tr>';
+    return `<tr class="${username === selected ? 'is-selected' : ''}"><td><button class="admin-user-link" data-admin-user="${escape(username)}">${escape(account.displayName || username)}</button></td><td>${escape(account.gender || 'Not shared')}</td><td>${escape(age)}</td><td>${trips}</td><td>${escape(ctx.brands.preferred || '—')}</td><td>${escape(ctx.vehicleOpinions.liked.join(', ') || '—')}</td><td>${escape(ctx.vehicleOpinions.disliked.join(', ') || '—')}</td></tr>`;
+  }).join('') || '<tr><td colspan="7">No local user profiles yet.</td></tr>';
   const account = accounts[selected] || {}, profile = profiles.get(selected) || { events: [], reservations: [] }, ctx = memoryFrom(profile.events || []);
   const choices = (profile.events || []).filter(event => event.kind === 'choice').slice().reverse();
   const addonTrips = (profile.events || []).filter(event => event.kind === 'addon-selection').slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
@@ -472,7 +489,7 @@ function adminDashboard(selectedUser = '') {
     const notSelectedSummary = notSelected.length ? `${notSelected.length} add-ons` : 'All selected';
     return `<tr><td>${escape(new Date(reservation.at).toLocaleDateString())}</td><td>${escape(reservation.driver?.name || 'Customer')}</td><td>${escape(choice?.preference?.brand || reservation.offer?.title || 'Not recorded')}</td><td>${ageEvent ? `${ageEvent.yes ? '≥' : '<'}${ageEvent.threshold}` : reservation.driver?.ageAtPickup ? `${reservation.driver.ageAtPickup}` : 'Not confirmed'}</td><td class="admin-addon-summary">${escape(listNames(selectedAddons))}</td><td><span class="admin-unselected" title="${escape(listNames(notSelected))}">${escape(notSelectedSummary)}</span></td><td>${escape(reservation.reference || '—')}</td></tr>`;
   }).join('') || '<tr><td colspan="7">No confirmed trips for this user yet.</td></tr>';
-  const detail = selected ? `<section class="admin-detail"><div class="admin-detail-head"><div><p class="eyebrow">USER TRIP HISTORY</p><h3>${escape(account.displayName || selected)}</h3></div><div><span>${escape(account.gender || 'Gender not shared')}</span><span>${ctx.age.min ? `${ctx.age.min}+` : 'Age not confirmed'}</span></div></div><div class="admin-summary"><span>${confirmedTrips.length} confirmed trips</span><span>${ctx.brands.preferred ? `${escape(ctx.brands.preferred)} preferred` : 'No brand above 70%'}</span><span>${ctx.addons.prioritized.length ? `${ctx.addons.prioritized.length} recurring add-ons` : 'No 3-trip add-on yet'}</span></div><div class="admin-table-wrap"><table class="admin-trip-table"><thead><tr><th>Date</th><th>Driver</th><th>Brand / car</th><th>Age</th><th>Selected add-ons</th><th>Not selected</th><th>Reservation</th></tr></thead><tbody>${tripRows}</tbody></table></div></section>` : '';
+  const detail = selected ? `<section class="admin-detail"><div class="admin-detail-head"><div><p class="eyebrow">USER TRIP HISTORY</p><h3>${escape(account.displayName || selected)}</h3></div><div><span>${escape(account.gender || 'Gender not shared')}</span><span>${ctx.age.min ? `${ctx.age.min}+` : 'Age not confirmed'}</span></div></div><div class="admin-summary"><span>${confirmedTrips.length} confirmed trips</span><span>${ctx.brands.preferred ? `${escape(ctx.brands.preferred)} preferred` : 'No brand above 70%'}</span><span>${ctx.addons.prioritized.length ? `${ctx.addons.prioritized.length} recurring add-ons` : 'No 3-trip add-on yet'}</span><span><strong>Likes</strong> ${escape(ctx.vehicleOpinions.liked.join(', ') || 'None stated')}</span><span><strong>Never show</strong> ${escape(ctx.vehicleOpinions.disliked.join(', ') || 'None stated')}</span></div><div class="admin-table-wrap"><table class="admin-trip-table"><thead><tr><th>Date</th><th>Driver</th><th>Brand / car</th><th>Age</th><th>Selected add-ons</th><th>Not selected</th><th>Reservation</th></tr></thead><tbody>${tripRows}</tbody></table></div></section>` : '';
   const brandPoints = groupedBrandStats([...profiles.values()]);
   const totalRentals = brandPoints.reduce((total, point) => total + point.y, 0);
   const brandChart = `<section class="admin-brand-chart" aria-labelledby="brand-chart-title"><div><p class="eyebrow">FLEET PERFORMANCE</p><h2 id="brand-chart-title">Most rented car brands</h2><p>Confirmed reservations across all local user profiles. The four leading brands are shown separately; all remaining brands are grouped together.</p></div>${brandPoints.length ? `<div id="admin-brand-chart" data-points="${escape(JSON.stringify(brandPoints))}" aria-label="Donut chart of ${totalRentals} confirmed rentals by brand"></div>` : '<div class="admin-chart-empty">The chart will appear after the first confirmed rental.</div>'}</section>`;
@@ -485,7 +502,7 @@ function adminDashboard(selectedUser = '') {
     return `<li class="admin-addon-row"><span class="admin-addon-name">${escape(addon.name)}</span><svg class="admin-addon-bar" viewBox="0 0 100 12" preserveAspectRatio="none" role="img" aria-label="${escape(addon.name)} selected on ${addon.count} of ${addonStats.rentals} confirmed trips"><rect width="100" height="12" rx="4" fill="#e9ede7"></rect><rect class="admin-addon-fill" width="${width}" height="12" rx="4" fill="${barColors[index % barColors.length]}"></rect></svg><strong>${addon.count} <small>${percent}%</small></strong></li>`;
   }).join('');
   const addonChart = `<section class="admin-addon-chart" aria-labelledby="addon-chart-title"><div><p class="eyebrow">EXTRAS PEOPLE CHOOSE</p><h2 id="addon-chart-title">Most popular add-ons</h2><p>Selected on confirmed trips across all local profiles. Percentages are the share of ${addonStats.rentals} rental${addonStats.rentals === 1 ? '' : 's'}; a trip can have several add-ons.</p></div>${addonRows ? `<ol class="admin-addon-bars">${addonRows}</ol>${addonStats.unselected ? `<p class="admin-addon-zero">${addonStats.unselected} other add-on${addonStats.unselected === 1 ? ' has' : 's have'} not been selected yet.</p>` : ''}` : '<div class="admin-chart-empty">No add-ons have been selected on confirmed trips yet.</div>'}</section>`;
-  return `<div class="admin-page-head"><div><p class="eyebrow">SOMEWHERE · ADMIN</p><h1>Customer intelligence</h1><p>Local demo data from this browser. Select a user to inspect their recorded trips.</p></div><button class="secondary" data-action="sign-out">Sign out</button></div><div class="admin-table-wrap"><table class="admin-user-table"><thead><tr><th>User</th><th>Gender</th><th>Age range</th><th>Trips</th><th>Brand priority</th></tr></thead><tbody>${userRows}</tbody></table></div>${detail}<div class="admin-analytics">${brandChart}${addonChart}</div>`;
+  return `<div class="admin-page-head"><div><p class="eyebrow">SOMEWHERE · ADMIN</p><h1>Customer intelligence</h1><p>Local demo data from this browser. Select a user to inspect their recorded trips.</p></div><button class="secondary" data-action="sign-out">Sign out</button></div><div class="admin-table-wrap"><table class="admin-user-table"><thead><tr><th>User</th><th>Gender</th><th>Age range</th><th>Trips</th><th>Choice-based brand</th><th>Explicit likes</th><th>Never show</th></tr></thead><tbody>${userRows}</tbody></table></div>${detail}<div class="admin-analytics">${brandChart}${addonChart}</div>`;
 }
 
 function requiredTripDetails() {
@@ -564,9 +581,10 @@ async function search() {
   const age = quoteAge();
   if (!Number.isInteger(age) || age < 18 || age > 99) throw new Error('Enter the driver’s age at pickup, between 18 and 99.');
   if (!await resolveLocation()) return;
-  const result = await api('search', { ...state.trip, age });
+  const opinions = context().vehicleOpinions;
+  const result = await api('search', { ...state.trip, age, dislikedVehicles: opinions.disliked });
   state.availability = availabilityKey(); state.availabilityAt = Date.now();
-  state.offers = threeMatches(result.offers || [], context().preferences, state.trip.vehicleMake);
+  state.offers = threeMatches((result.offers || []).filter(offer => !opinions.disliked.some(target => vehicleMatchesTarget(offer, target))), context().preferences, state.trip.vehicleMake);
   if (!state.addonTouched) state.addonCodes = defaultAddonsFromTrip();
   state.index = 0; state.detail = ''; state.options = null; state.summary = null; state.confirmation = null; state.consent = [];
   state.detailsDirty = false; state.optionsDirty = false;
@@ -574,17 +592,25 @@ async function search() {
   show('cars');
   if (state.offers.length < 3 && state.offers.length) toast(`SIXT returned ${state.offers.length} suitable ${state.offers.length === 1 ? 'option' : 'options'}. We won’t add unsuitable cars to make three.`);
 }
-async function interpret(text, image) {
+async function interpret(text, evidence = {}) {
   const fallback = extractLocal(text);
-  if (!state.ai) return { facts: fallback, method: 'basic' };
+  const opinions = parseVehicleOpinions(text);
+  const resultWithOpinions = (rawFacts, method) => {
+    const facts = cleanFacts(rawFacts);
+    const last = opinions.at(-1);
+    if (last?.liked && (!facts.vehicleMake || vehicleMatchesTarget({ title: last.target }, facts.vehicleMake))) facts.vehicleMake = last.target;
+    if (last && !last.liked && facts.vehicleMake && vehicleMatchesTarget({ title: last.target }, facts.vehicleMake)) delete facts.vehicleMake;
+    return { facts, opinions, method };
+  };
+  if (!state.ai && !evidence.image && !evidence.documentText) return resultWithOpinions(fallback, 'basic');
   try {
-    const result = await api('interpret', { text, ...(image ? { image } : {}) });
+    const result = await api('interpret', { text, ...evidence });
     if (result.available) {
       const fromModel = cleanFacts(result.trip);
-      return { facts: cleanFacts({ ...fromModel, ...fallback, extraRequests: { ...fromModel.extraRequests, ...fallback.extraRequests } }), method: 'ai' };
+      return resultWithOpinions({ ...fromModel, ...fallback, extraRequests: { ...fromModel.extraRequests, ...fallback.extraRequests } }, 'ai');
     }
   } catch { /* Deterministic fallback remains available when the gateway fails. */ }
-  return { facts: fallback, method: 'basic' };
+  return resultWithOpinions(fallback, 'basic');
 }
 const asDataURL = blob => new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsDataURL(blob); });
 async function processMessage(text, attachment = null, editId = null, startNewTrip = false) {
@@ -594,9 +620,10 @@ async function processMessage(text, attachment = null, editId = null, startNewTr
   const previousTrip = state.trip;
   const previousRental = rentalKey();
   const prior = editId && memory.events.find(e => e.id === editId);
-  const image = attachment?.kind === 'image' ? await asDataURL(attachment.blob) : undefined;
-  const parsed = await interpret(text, image);
-  const entry = { id: editId || newId(), at: prior?.at || now(), edited: Boolean(prior), kind: attachment?.kind || 'text', text, facts: parsed.facts, extraction: parsed.method, name: attachment?.name };
+  const evidence = attachment?.kind === 'image' ? { image: await asDataURL(attachment.blob) }
+    : attachment?.mime === 'application/pdf' ? await readPdfEvidence(attachment.blob) : {};
+  const parsed = await interpret(text, evidence);
+  const entry = { id: editId || newId(), at: prior?.at || now(), edited: Boolean(prior), kind: attachment?.kind || 'text', text, facts: parsed.facts, opinions: parsed.opinions, opinionAt: now(), extraction: parsed.method, name: attachment?.name };
   if (attachment) {
     entry.mediaId = entry.id;
     if (memory.remember) {
@@ -607,6 +634,12 @@ async function processMessage(text, attachment = null, editId = null, startNewTr
   addEvent(entry);
   if (startNewTrip) { resetTrip(); state.lastSubmittedPrompt = text.trim(); }
   updateTrip(parsed.facts);
+  if (state.trip.vehicleMake && context().vehicleOpinions.disliked.some(target => vehicleMatchesTarget({ title: state.trip.vehicleMake }, target))) {
+    updateTrip({ vehicleMake: '' });
+  }
+  if (attachment?.kind === 'image' || attachment?.mime === 'application/pdf') {
+    state.documentSummary = { name: attachment.name, facts: parsed.method === 'ai' ? parsed.facts : {}, read: parsed.method === 'ai' };
+  }
   if (state.locationQuery !== state.trip.pickup) state.location = null;
   if (state.returnLocationQuery !== state.trip.return) state.returnLocation = null;
   state.branches = [];
@@ -620,10 +653,10 @@ async function processMessage(text, attachment = null, editId = null, startNewTr
     state.requoteNote = `Plans changed. Checking ${candidate.demo ? 'demo trip' : 'reservation'} ${candidate.reference} on its original dates. Your booking stays unchanged.`;
   }
   if ($('#hub').open) closeHub();
-  if (attachment?.kind === 'image') {
-    state.reviewImageId = entry.id;
-    modal(parsed.method === 'ai' ? 'Check the journey we read.' : 'Image saved. Add the journey.', `<p>${parsed.method === 'ai' ? 'Review these extracted details before searching. A train arrival is a destination, not a rental pickup.' : 'Image reading needs the SIXT AI gateway key. Add the pickup, return and rental days below.'}</p><form id="image-review"><div class="grid">${field('Rental pickup', 'pickup', parsed.facts.pickup || '', 'text', 'required')}${field('Rental return', 'return', parsed.facts.return || '', 'text', 'required')}${field('First rental day', 'pickupDate', parsed.facts.pickupDate || '', 'date', 'required')}${field('Last rental day', 'returnDate', parsed.facts.returnDate || '', 'date', 'required')}</div>${field('Destination, if useful', 'destination', parsed.facts.destination || '')}<button class="primary full">Use these details →</button></form>`, '');
-    return;
+  if (parsed.opinions.length && !startNewTrip) {
+    if (requiredTripDetails()) return;
+    state.searchRetryable = true;
+    await search(); return;
   }
   if (refining && state.availability === availabilityKey() && Date.now() - state.availabilityAt < 45 * 60 * 1000) {
     const editedExtra = Object.keys(parsed.facts).some(key => Object.hasOwn(extraKeys, key) || key === 'extraRequests' || key === 'seatType');
@@ -920,7 +953,7 @@ async function editMessage(id) {
   state.editId = id; state.compose = entry.text || ''; state.attachment = null;
   if (entry.mediaId) {
     const blob = await getMedia(entry.mediaId).catch(() => null);
-    if (blob) state.attachment = { blob, kind: entry.kind, name: entry.name };
+    if (blob) state.attachment = { blob, kind: entry.kind, name: entry.name, mime: blob.type || (/\.pdf$/i.test(entry.name || '') ? 'application/pdf' : '') };
   }
   renderHub(); $('#message').focus();
 }
@@ -1009,6 +1042,7 @@ const actions = {
   'close-modal': () => $('#modal').close(),
   'prev-car': () => switchCar(state.index - 1), 'next-car': () => switchCar(state.index + 1),
   'trip-step-back': () => { state.requiredTripStep = Math.max(0, state.requiredTripStep - 1); show('home'); },
+  'edit-document-trip': () => { state.requiredTripFields = ['pickup', 'return', 'pickupDate', 'returnDate']; state.requiredTripStep = 0; show('home'); },
   'retry-trip': () => busy('Retrying your car search', search),
   'toggle-details': () => { state.detail = state.detail ? '' : 'trip'; render(); },
   'age-info': () => openAgeForm(),
@@ -1239,6 +1273,7 @@ document.addEventListener('submit', async event => {
     else if (form.id === 'required-trip-form') {
       const facts = cleanFacts(data);
       updateTrip(facts);
+      if (state.documentSummary) state.documentSummary.facts = { ...state.documentSummary.facts, ...facts };
       if (state.requiredTripStep + 1 < state.requiredTripFields.length) {
         state.requiredTripStep += 1; show('home'); return;
       }
@@ -1248,11 +1283,6 @@ document.addEventListener('submit', async event => {
     } else if (form.id === 'trip-form' || form.id === 'needs-form') {
       const facts = cleanFacts(form.id === 'needs-form' ? { ...data, automatic: data.transmission === 'automatic', manual: data.transmission === 'manual' } : data);
       addEvent({ kind: 'manual', facts }); updateTrip(facts); state.requoteNote = ''; await busy('Updating your matches', search);
-    } else if (form.id === 'image-review') {
-      const entry = memory.events.find(e => e.id === state.reviewImageId);
-      const facts = { ...entry?.facts, ...cleanFacts(data) };
-      if (entry) addEvent({ ...entry, facts, reviewed: true });
-      updateTrip(facts); $('#modal').close(); await busy('Checking cars for your journey', search);
     } else if (form.id === 'options-form') await busy('Applying your rental options', applyOptions);
     else if (form.id === 'age-confirm-form') await submitAgeConfirmation(data.answer, Number(data.threshold));
     else if (form.id === 'quote-age-form') await submitAge(data.driverAge);
@@ -1275,9 +1305,10 @@ document.addEventListener('change', async event => {
   try {
     if (el.id === 'attachment-input' || el.id === 'intent-attachment-input') {
       const file = el.files[0]; if (!file) return;
-      if (!['image/png', 'image/jpeg', 'image/webp', 'application/pdf', 'text/plain'].includes(file.type) || file.size > 3 * 1024 * 1024) throw new Error('Choose a PNG, JPG, WebP, PDF or text file under 3 MB.');
+      const mime = /\.pdf$/i.test(file.name) && (!file.type || file.type === 'application/octet-stream') ? 'application/pdf' : file.type;
+      if (!['image/png', 'image/jpeg', 'image/webp', 'application/pdf', 'text/plain'].includes(mime) || file.size > 3 * 1024 * 1024) throw new Error('Choose a PNG, JPG, WebP, PDF or text file under 3 MB.');
       const target = el.id === 'intent-attachment-input' ? 'intent' : 'hub';
-      state.attachment = { kind: file.type.startsWith('image/') ? 'image' : 'document', blob: file, name: file.name };
+      state.attachment = { kind: mime.startsWith('image/') ? 'image' : 'document', blob: file, name: file.name, mime };
       state.attachmentTarget = target;
       if (file.type === 'text/plain') {
         const content = (await file.text()).slice(0, 2000);

@@ -10,6 +10,38 @@ const makeKey = value => {
   const token = makeToken(value);
   return Object.hasOwn(MAKE_ALIASES, token) ? MAKE_ALIASES[token] : token;
 };
+const makePattern = MAKE_LABELS.slice().sort((a, b) => b.length - a.length)
+  .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+const opinionCue = /\b(?:don['’]?t|do not|never)\s+(?:really\s+)?(?:like|love|prefer|show(?:\s+me)?|suggest|recommend|offer)|\b(?:hate|dislike|avoid)\b|\b(?:like|love|prefer|favour|favor)\b/gi;
+const negativeCue = /^(?:don['’]?t|do not|never|hate|dislike|avoid)/i;
+const modelWords = new Set(['panda', 'golf', 'polo', 'corsa', 'clio', 'captur', 'yaris', 'corolla', 'focus', 'fiesta', 'cooper', 'civic', 'mustang']);
+
+// Only explicit opinions about a named make or model become durable rules.
+export function parseVehicleOpinions(text = '') {
+  const opinions = [];
+  const mentions = new RegExp(`(?<![\\p{L}\\p{N}])(?:${makePattern})(?![\\p{L}\\p{N}])`, 'giu');
+  for (const match of String(text).matchAll(mentions)) {
+    const before = text.slice(Math.max(0, match.index - 100), match.index).split(/[.!?;\n]/).at(-1);
+    const cues = [...before.matchAll(opinionCue)].filter(cue =>
+      !(cue[0].toLowerCase() === 'like' && /\b(?:brand|car|model|vehicle|one)\s+$/i.test(before.slice(0, cue.index))));
+    const cue = cues.at(-1);
+    if (!cue || before.length - cue.index - cue[0].length > 36) continue;
+    const between = before.slice(cue.index + cue[0].length);
+    if (new RegExp(`(?<![\\p{L}\\p{N}])(?:${makePattern})(?![\\p{L}\\p{N}])`, 'iu').test(between)) continue;
+    const brand = MAKE_LABELS.find(name => makeKey(name) === makeKey(match[0])) || match[0];
+    const next = text.slice(match.index + match[0].length).match(/^\s+([\p{L}\p{N}-]+)(?:\s+(\d+[\p{L}\p{N}-]*))?/u);
+    const token = next?.[1] || '';
+    const model = /\d/u.test(token) || /^[A-Z][a-z]/u.test(token) || modelWords.has(token.toLowerCase())
+      ? token.toLowerCase() === 'model' && next?.[2] ? `Model ${next[2]}` : token : '';
+    const target = `${brand}${model ? ` ${model}` : ''}`;
+    opinions.push({ target, liked: !negativeCue.test(cue[0]) });
+  }
+  return opinions;
+}
+
+export function vehicleMatchesTarget(offer, target) {
+  return offerMatchesMake(offer, target);
+}
 export function offerMatchesMake(offer, make) {
   if (!make) return true;
   const key = makeKey(make);
@@ -137,6 +169,7 @@ export function memoryFrom(events, today = new Date().toISOString().slice(0, 10)
   const facts = {}, evidence = {}, preferences = {};
   let age = { min: 0, max: 99 };
   const addonTrips = new Map(), brandCounts = new Map();
+  const vehicleOpinions = new Map();
   // A preference becomes a future default only after the customer validates it
   // on two distinct rentals. One validated rental is useful evidence, but not
   // enough to silently constrain the next search.
@@ -151,6 +184,15 @@ export function memoryFrom(events, today = new Date().toISOString().slice(0, 10)
     if (event.kind === 'age') {
       // Upper bounds expire the next day: the customer's birthday may be tomorrow.
       if (event.yes || event.at?.slice(0, 10) === today) age = confirmAge(age, event.threshold, event.yes);
+    }
+  }
+  for (const event of [...events].sort((a, b) => String(a.opinionAt || a.at).localeCompare(String(b.opinionAt || b.at)))) {
+    for (const opinion of event.opinions || []) {
+      if (typeof opinion.target !== 'string' || opinion.target.length > 60 || typeof opinion.liked !== 'boolean') continue;
+      const target = opinion.target.trim();
+      if (!MAKE_LABELS.some(name => makeKey(target) === makeKey(name) || makeKey(target).startsWith(makeKey(name) + ' '))) continue;
+      vehicleOpinions.delete(makeKey(target));
+      vehicleOpinions.set(makeKey(target), { target, liked: opinion.liked });
     }
   }
   const samples = new Map();
@@ -192,6 +234,10 @@ export function memoryFrom(events, today = new Date().toISOString().slice(0, 10)
     facts, evidence, preferences, age,
     addons: { trips: recentAddonTrips, prioritized: [...prioritizedAddons] },
     brands: { counts: Object.fromEntries(brandCounts), total: totalBrandChoices, preferred: preferredBrand },
+    vehicleOpinions: {
+      liked: [...vehicleOpinions.values()].filter(opinion => opinion.liked).map(opinion => opinion.target),
+      disliked: [...vehicleOpinions.values()].filter(opinion => !opinion.liked).map(opinion => opinion.target),
+    },
   };
 }
 
@@ -393,8 +439,10 @@ export function extractLocal(text, today = new Date()) {
     facts.vehicleCategory = negated(text.slice(0, category.index)) ? '' : ({ 'station wagon': 'estate', 'people carrier': 'minivan' }[word] || word);
   } else if (/\b(?:any car type|any category)\b/i.test(text)) facts.vehicleCategory = '';
   const make = [...text.matchAll(new RegExp('(?<![\\p{L}\\p{N}])(?:' + MAKE_LABELS.join('|') + '|MINI(?![ -]?van))(?![\\p{L}\\p{N}])', 'giu'))].at(-1);
+  const lastOpinion = parseVehicleOpinions(text).at(-1);
   if (/\b(?:any (?:make|brand)|no (?:make|brand) preference|(?:other|different) (?:makes|brands))\b/i.test(text)) facts.vehicleMake = '';
-  else if (make && !negated(text.slice(0, make.index)) && !/\b(?:at|near|from|outside)\s*$/i.test(text.slice(0, make.index))) {
+  else if (make && !(lastOpinion && !lastOpinion.liked && makeKey(lastOpinion.target).startsWith(makeKey(make[0])))
+    && !negated(text.slice(0, make.index)) && !/\b(?:at|near|from|outside)\s*$/i.test(text.slice(0, make.index))) {
     facts.vehicleMake = MAKE_LABELS.find(label => label.toLowerCase() === make[0].toLowerCase()) || 'MINI';
   }
   const mileage = text.match(/\b(unlimited|limited|included) (?:mileage|kilomet(?:er|re)s|miles|km)\b/i);

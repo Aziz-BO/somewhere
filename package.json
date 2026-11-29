@@ -8,5 +8,10 @@
     "start": "node server.mjs",
     "test": "node --test"
   },
-  "engines": { "node": ">=18.19" }
+  "engines": {
+    "node": ">=18.19"
+  },
+  "dependencies": {
+    "pdfjs-dist": "^5.5.207"
+  }
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { memoryFrom, replaceEntry, confirmAge, choiceSignal, threeMatches, extractLocal, mismatches, ageOn, swapCandidate, respondSwap, cleanFacts, missingTripFields, intakePrompt, withReturnStation } from '../public/context.js';
+import { memoryFrom, replaceEntry, confirmAge, choiceSignal, threeMatches, extractLocal, parseVehicleOpinions, vehicleMatchesTarget, mismatches, ageOn, swapCandidate, respondSwap, cleanFacts, missingTripFields, intakePrompt, withReturnStation } from '../public/context.js';
 const at = '2026-11-28T12:00:00.000Z';
 const offer = (id, seats, bags, price) => ({ offer_id: id, passengers_count: seats, bags_count: bags, body_style: 'Estate', transmission_type: 'automatic', price_total: { display_amount: { value: price } }, price_per_day: { display_amount: { value: price / 2, currency_code: 'EUR' } } });
 test('only repeated validated preferences enter future context', () => {
@@ -131,6 +131,32 @@ test('a make request is extracted and can be cleared explicitly', () => {
   assert.deepEqual(extractLocal('A minivan is fine.'), { vehicleCategory: 'minivan' });
   assert.deepEqual(extractLocal('I’d prefer a Škoda.'), { vehicleMake: 'Škoda' });
   assert.deepEqual(extractLocal('Pick up at BMW Welt.').vehicleMake, undefined);
+});
+test('explicit vehicle opinions persist immediately and a later correction wins', () => {
+  assert.deepEqual(parseVehicleOpinions("I don't like Fiat 500, but I love BMW X5."), [
+    { target: 'Fiat 500', liked: false }, { target: 'BMW X5', liked: true },
+  ]);
+  assert.deepEqual(parseVehicleOpinions("I don't like a car like Fiat 500."), [{ target: 'Fiat 500', liked: false }]);
+  assert.deepEqual(parseVehicleOpinions('I want a BMW for this trip.'), []);
+  assert.deepEqual(parseVehicleOpinions('I like BMW more than Fiat.'), [{ target: 'BMW', liked: true }]);
+  assert.deepEqual(extractLocal("Never show me a Fiat 500 again."), {});
+  const events = [
+    { id: 'a', kind: 'text', at: '2026-11-28T10:00:00Z', opinions: parseVehicleOpinions("I don't like Fiat 500.") },
+    { id: 'b', kind: 'text', at: '2026-11-29T10:00:00Z', opinions: parseVehicleOpinions('I like BMW.') },
+  ];
+  assert.deepEqual(memoryFrom(events).vehicleOpinions, { liked: ['BMW'], disliked: ['Fiat 500'] });
+  assert.equal(vehicleMatchesTarget({ title: 'Fiat 500 Hybrid or similar' }, 'Fiat 500'), true);
+  assert.equal(vehicleMatchesTarget({ title: 'Fiat Panda or similar' }, 'Fiat 500'), false);
+  assert.equal(vehicleMatchesTarget({ title: 'Fiat Panda or similar' }, 'Fiat'), true);
+  const offers = [
+    { ...offer('fiat-500', 4, 2, 40), title: 'Fiat 500' },
+    { ...offer('fiat-panda', 4, 2, 70), title: 'Fiat Panda' },
+    { ...offer('bmw-1', 4, 2, 55), title: 'BMW 1 Series' },
+  ];
+  const allowed = offers.filter(car => !vehicleMatchesTarget(car, 'Fiat 500'));
+  assert.equal(threeMatches(allowed, {}, 'Fiat')[0].offer_id, 'fiat-panda');
+  events.push({ id: 'c', kind: 'text', at: '2026-11-29T11:00:00Z', opinions: parseVehicleOpinions('I like Fiat 500 now.') });
+  assert.deepEqual(memoryFrom(events).vehicleOpinions, { liked: ['BMW', 'Fiat 500'], disliked: [] });
 });
 test('exact driver ages are extracted separately from capacity and age-band questions', () => {
   assert.deepEqual(extractLocal('I’m 21. We need 7 seats.'), { driverAge: 21, passengers: 7 });
