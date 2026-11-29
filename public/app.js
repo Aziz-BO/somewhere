@@ -3,6 +3,7 @@ import { loadMemory, saveMemory, mediaStore, loadProfiles } from './storage.js';
 import { currentUser, signIn, signOut } from './auth.js';
 
 const $ = s => document.querySelector(s);
+document.body.classList.toggle('phone-preview', new URLSearchParams(window.location.search).has('phone-preview'));
 const escape = (v = '') => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const app = $('#app');
 const photo = 'https://www.sixt.com/fileadmin2/files/global/sideview/user_upload/fleet/png/752x500/vw-id7-stationwagon-grey-2025.png';
