@@ -21,6 +21,29 @@ if (strippedTripFacts) saveMemory(memory, storageScope);
 const state = { screen: 'home', index: 0, offers: [], detail: '', ai: false, drawer: '', historyPage: 0, memoryPage: 0, bookingPage: 0, checkoutTab: 'driver', driverPage: 0, driver: {}, consent: [], text: '', compose: '', attachment: null, attachmentTarget: 'hub', editId: null, location: null, branches: [], extrasPage: 0, proposals: {}, demoCustomer: 'you', user: initialUser, tripId: '', preferenceEdits: {}, requiredTripFields: [], requiredTripStep: 0, recordingTarget: 'hub', searchRetryable: false, lastSubmittedPrompt: '' };
 const labels = { pickup: 'Pickup', return: 'Return', destination: 'Destination', pickupDate: 'Pickup date', returnDate: 'Return date', pickupTime: 'Pickup time', returnTime: 'Return time', driverAge: 'Driver age at pickup', passengers: 'People', bags: 'Bags', automatic: 'Automatic', electric: 'Electric only', childSeat: 'Child seat', seatType: 'Seat type', additionalDriver: 'Second driver', crossBorder: 'Cross-border', snowChains: 'Snow chains', winterTires: 'Winter tyres', manual: 'Manual transmission', vehicleCategory: 'Vehicle type', vehicleMake: 'Make', mileage: 'Mileage', protection: 'Protection' };
 const extraKeys = { childSeat: 'CS', additionalDriver: 'AD', crossBorder: 'UF', snowChains: 'SC', winterTires: '' };
+// The stage shows the complete known catalogue. Availability and prices come
+// from GetAddOns after SIXT creates a draft for the chosen offer.
+const addonCatalogue = [
+  { code: 'SC', name: 'Snow chains', icon: '❄️' },
+  { code: 'NG', name: 'GPS navigation', icon: '🧭' },
+  { code: 'BE', name: 'Reduced excess', icon: '🛡️' },
+  { code: 'TG', name: 'Tyre & glass cover', icon: '🛞' },
+  { code: 'BS', name: 'Baby seat', icon: '👶' },
+  { code: 'BC', name: 'Roadside assistance', icon: '🧰' },
+  { code: 'LD', name: 'Collision & theft cover', icon: '🔒' },
+  { code: 'BO', name: 'Booster seat', icon: '💺' },
+  { code: 'C2', name: 'Terminal drop-off', icon: '🛬' },
+  { code: 'AD', name: 'Additional driver', icon: '👥' },
+  { code: 'CS', name: 'Child seat', icon: '🧒' },
+  { code: 'FF', name: 'Refuelling service', icon: '⛽' },
+  { code: 'M1', name: 'Priority service', icon: '⚡' },
+  { code: 'UF', name: 'Cross-border travel', icon: '🌍' },
+  { code: 'BQ', name: 'Interior damage cover', icon: '✨' },
+  { code: 'SR', name: 'Ski rack', icon: '🎿' },
+  { code: 'VB', name: 'Pet travel pass', icon: '🐾' },
+  { code: 'BF', name: 'Zero excess', icon: '✅' },
+];
+const addonByCode = new Map(addonCatalogue.map(item => [item.code, item]));
 const formatFact = (key, value) => key === 'extraRequests'
   ? Object.entries(value).map(([name, enabled]) => name + (enabled ? ' on' : ' off')).join(', ')
   : String(value);
@@ -51,7 +74,7 @@ function addEvent(entry) {
 }
 function resetTrip() {
   state.searchRetryable = false; state.requiredTripFields = []; state.requiredTripStep = 0; state.lastSubmittedPrompt = '';
-  state.tripId = newId(); state.preferenceEdits = {}; state.trip = { ...defaults };
+  state.tripId = newId(); state.preferenceEdits = {}; state.trip = { ...defaults }; state.addonCodes = []; state.addonTouched = false;
   updateTrip(context().facts); state.preferenceEdits = {};
 }
 function notePreferenceEdits(recognized, previous) {
@@ -172,11 +195,32 @@ function home() {
   return `<section class="hero"><div class="hero-copy"><h1 class="hero-title">Your trip starts here.</h1><p>${escape(heroPrompt)}</p>${composer}${retryNotice}${inlineTripQuestions()}${stationChoice}<div class="suggestions"><button data-preset="Two people, one bag. A weekend away.">Weekend away ↗</button><button data-preset="An electric car for a city break.">Go electric ↗</button></div><p class="micro">${missingTripFields(state.trip).length ? 'Share only what is needed for this rental. Add a voice note, image or document.' : 'Ready to find your three ways to go.'}</p></div><div class="hero-art" aria-hidden="true"><img src="${photo}" alt=""></div>${fleetLoop()}</section>`;
 }
 function tripLine() { return `${escape(state.location?.title || state.trip.pickup)} → ${escape(state.returnLocation?.title || (state.trip.return === SAME_STATION ? state.trip.pickup : state.trip.return))} · ${escape(state.trip.pickupDate?.slice(5) || '')} — ${escape(state.trip.returnDate?.slice(5) || '')}`; }
+function defaultAddonsFromTrip() {
+  const t = state.trip;
+  const codes = [];
+  if (t.childSeat) codes.push(({ baby: 'BS', booster: 'BO' })[t.seatType] || 'CS');
+  if (t.additionalDriver) codes.push('AD');
+  if (t.crossBorder) codes.push('UF');
+  if (t.snowChains) codes.push('SC');
+  for (const [name, enabled] of Object.entries(t.extraRequests || {})) {
+    if (!enabled) continue;
+    const match = addonCatalogue.find(addon => matchesNamedExtra(name, addon.name));
+    if (match) codes.push(match.code);
+  }
+  return [...new Set(codes)];
+}
+function selectedAddonChips() {
+  const selected = state.addonCodes.map(code => addonByCode.get(code)).filter(Boolean);
+  return `<div class="ride-addons" aria-label="Selected add-ons for all cars"><span class="ride-addons-label">Your add-ons <strong>${selected.length}</strong></span><div class="ride-addon-chips">${selected.length ? selected.map(addon => `<span class="ride-addon-chip"><span aria-hidden="true">${addon.icon}</span><span>${escape(addon.name)}</span><button type="button" data-addon-remove="${addon.code}" aria-label="Remove ${escape(addon.name)}">×</button></span>`).join('') : '<span class="ride-addons-empty">Drag an add-on onto the car, or tap one in the list.</span>'}</div></div>`;
+}
+function addonPicker() {
+  return `<aside class="addon-picker" aria-labelledby="addon-picker-title"><div class="addon-picker-head"><div><p class="eyebrow">Make it yours</p><h2 id="addon-picker-title">Add to your trip</h2></div><span class="addon-count">${state.addonCodes.length} selected</span></div><p class="addon-help"><span class="addon-help-desktop">Drag onto the car or tap to add.</span><span class="addon-help-mobile">Drag an icon onto the car, or hold a row to drag.</span> Choices follow all three cars.</p><div class="addon-list" role="list" aria-label="Available add-on types">${addonCatalogue.map((addon, index) => { const selected = state.addonCodes.includes(addon.code); return `<div class="addon-list-item" role="listitem" style="--addon-delay:${Math.min(index, 8) * 38}ms" draggable="${!selected}" data-addon-drag="${addon.code}" title="${escape(addon.name)}"><span class="addon-list-icon" aria-hidden="true">${addon.icon}</span><span class="addon-list-copy"><strong>${escape(addon.name)}</strong><small>${selected ? 'Added to all cars' : 'Add to every car'}</small></span><button type="button" class="addon-list-action" data-addon-${selected ? 'remove' : 'add'}="${addon.code}" aria-label="${selected ? 'Remove' : 'Add'} ${escape(addon.name)}">${selected ? '×' : '+'}</button></div>`; }).join('')}</div><p class="addon-picker-note">Prices and availability are checked for the car you choose.</p></aside>`;
+}
 function cars() {
   const o = current();
   const make = state.trip.vehicleMake;
   const label = o && make && !offerMatchesMake(o, make) ? 'Alternative to ' + make : state.index === 0 ? 'Best match' : '';
-  return `<section class="stage"><div class="stage-heading"><button class="quiet" data-action="home" aria-label="Back to opening prompt">←</button><div>${step(2)}<p class="micro">${tripLine()}</p></div><span class="counter">${state.offers.length ? `${state.index + 1} / ${state.offers.length}` : '0 matches'}</span></div>${state.requoteNote ? `<div class="notice">${escape(state.requoteNote)}</div>` : ''}<article class="ride" aria-label="Car choices">${state.detail ? details() : o ? `<div class="ride-visual" id="swipe-area" tabindex="0" aria-label="${escape(o.title)}. Swipe left or right, or use the arrow buttons.">${label ? `<div class="ride-label">${escape(label)}</div>` : ''}<span class="age-badge" aria-label="Minimum driver age ${minimumAge(o)}">${minimumAge(o)}<small>+</small></span><div class="car-orbit"></div><img src="${escape(imageFor(o))}" alt="${escape(o.title)}"><div class="swipe-controls"><button class="round" data-action="prev-car" aria-label="Previous car" ${state.index === 0 ? 'disabled' : ''}>←</button><div class="dots">${state.offers.map((_, i) => `<button data-car="${i}" aria-label="Show car ${i + 1}" aria-current="${i === state.index ? 'true' : 'false'}"></button>`).join('')}</div><button class="round" data-action="next-car" aria-label="Next car" ${state.index === state.offers.length - 1 ? 'disabled' : ''}>→</button></div></div><div class="ride-title"><h1>${escape(o.title)}</h1><p class="micro">Or similar · ${o.passengers_count} seats${state.trip.bags > 0 ? ` · ${o.bags_count} ${o.bags_count === 1 ? 'bag' : 'bags'}` : ''} · ${escape(o.transmission_display || o.transmission_type)}</p></div>` : `<div class="empty"><span class="large-symbol">↗</span><h1>A small change<br>of plans.</h1><p>SIXT returned no cars that match your trip at age ${quoteAge()}.</p><button class="secondary" data-detail="trip">Adjust the trip</button>${state.checkingReservation ? '<button class="quiet" data-action="swap-fallback">Explore a swap demo</button>' : ''}</div>`}<div class="ride-bottom">${o ? `<div class="price-line"><div><strong>${money(o.price_per_day)}</strong><span> / day</span></div><p>${money(o.price_total)} trip total<br><small>Before optional extras</small></p></div>` : ''}<button class="detail-toggle" data-action="toggle-details" aria-expanded="${Boolean(state.detail)}">${state.detail ? 'Back to car ⌃' : 'Details & preferences ⌄'}</button><button class="primary orange" data-action="choose" ${!o ? 'disabled' : ''}>${state.checkingReservation ? 'Review replacement proposal' : 'Choose this car'} <span>→</span></button></div></article><div class="stage-note">Confirm the driver’s age after choosing a car.</div></section>`;
+  return `<section class="stage ${o && !state.detail ? 'stage-with-addons' : ''}"><div class="stage-heading"><button class="quiet" data-action="home" aria-label="Back to opening prompt">←</button><div>${step(2)}<p class="micro">${tripLine()}</p></div><span class="counter">${state.offers.length ? `${state.index + 1} / ${state.offers.length}` : '0 matches'}</span></div>${state.requoteNote ? `<div class="notice">${escape(state.requoteNote)}</div>` : ''}<article class="ride" aria-label="Car choices">${state.detail ? details() : o ? `<div class="ride-visual addon-drop-target" id="swipe-area" tabindex="0" aria-label="${escape(o.title)}. Swipe left or right, or use the arrow buttons.">${label ? `<div class="ride-label">${escape(label)}</div>` : ''}<span class="age-badge" aria-label="Minimum driver age ${minimumAge(o)}">${minimumAge(o)}<small>+</small></span><div class="car-orbit"></div><img src="${escape(imageFor(o))}" alt="${escape(o.title)}"><div class="swipe-controls"><button class="round" data-action="prev-car" aria-label="Previous car" ${state.index === 0 ? 'disabled' : ''}>←</button><div class="dots">${state.offers.map((_, i) => `<button data-car="${i}" aria-label="Show car ${i + 1}" aria-current="${i === state.index ? 'true' : 'false'}"></button>`).join('')}</div><button class="round" data-action="next-car" aria-label="Next car" ${state.index === state.offers.length - 1 ? 'disabled' : ''}>→</button></div></div>${selectedAddonChips()}<div class="ride-title"><h1>${escape(o.title)}</h1><p class="micro">Or similar · ${o.passengers_count} seats${state.trip.bags > 0 ? ` · ${o.bags_count} ${o.bags_count === 1 ? 'bag' : 'bags'}` : ''} · ${escape(o.transmission_display || o.transmission_type)}</p></div>` : `<div class="empty"><span class="large-symbol">↗</span><h1>A small change<br>of plans.</h1><p>SIXT returned no cars that match your trip at age ${quoteAge()}.</p><button class="secondary" data-detail="trip">Adjust the trip</button>${state.checkingReservation ? '<button class="quiet" data-action="swap-fallback">Explore a swap demo</button>' : ''}</div>`}<div class="ride-bottom">${o ? `<div class="price-line"><div><strong>${money(o.price_per_day)}</strong><span> / day</span></div><p>${money(o.price_total)} trip total<br><small>Before optional extras</small></p></div>` : ''}<button class="detail-toggle" data-action="toggle-details" aria-expanded="${Boolean(state.detail)}">${state.detail ? 'Back to car ⌃' : 'Details & preferences ⌄'}</button><button class="primary orange" data-action="choose" ${!o ? 'disabled' : ''}>${state.checkingReservation ? 'Review replacement proposal' : 'Choose this car'} <span>→</span></button></div></article>${o && !state.detail ? addonPicker() : ''}<div class="stage-note">Confirm the driver’s age after choosing a car.</div></section>`;
 }
 function details() {
   const tab = state.detail;
@@ -373,6 +417,7 @@ async function search() {
   const result = await api('search', { ...state.trip, age });
   state.availability = availabilityKey(); state.availabilityAt = Date.now();
   state.offers = threeMatches(result.offers || [], context().preferences, state.trip.vehicleMake);
+  if (!state.addonTouched) state.addonCodes = defaultAddonsFromTrip();
   state.index = 0; state.detail = ''; state.options = null; state.summary = null; state.confirmation = null; state.consent = [];
   state.detailsDirty = false; state.optionsDirty = false;
   state.searchRetryable = false;
@@ -467,6 +512,29 @@ function bindSwipe() {
   el.addEventListener('keydown', e => { if (['ArrowLeft', 'ArrowRight'].includes(e.key)) { e.preventDefault(); switchCar(state.index + (e.key === 'ArrowRight' ? 1 : -1)); } });
 }
 const extraLabel = extra => extra.name || extra.title || '';
+function setStageAddon(code, selected) {
+  if (!addonByCode.has(code)) return;
+  const stageScroll = document.querySelector('.stage-with-addons')?.scrollTop || 0;
+  const listScroll = document.querySelector('.addon-list')?.scrollTop || 0;
+  state.addonCodes = selected
+    ? [...new Set([...state.addonCodes, code])]
+    : state.addonCodes.filter(item => item !== code);
+  state.addonTouched = true;
+  if (state.options) syncStageAddons(state.options);
+  render();
+  if (document.querySelector('.stage-with-addons')) document.querySelector('.stage-with-addons').scrollTop = stageScroll;
+  if (document.querySelector('.addon-list')) document.querySelector('.addon-list').scrollTop = listScroll;
+  $('#announcement').textContent = `${addonByCode.get(code).name} ${selected ? 'added to' : 'removed from'} all cars.`;
+}
+function syncStageAddons(options) {
+  const available = new Set(options.extras.map(extra => extra.charge_code));
+  options.codes = [...new Set([
+    ...options.codes.filter(code => !addonByCode.has(code)),
+    ...state.addonCodes.filter(code => available.has(code)),
+  ])];
+  options.unavailable = [...(options.baseUnavailable || options.unavailablePlans),
+    ...state.addonCodes.filter(code => !available.has(code)).map(code => addonByCode.get(code).name)];
+}
 const winterTyres = extra => /winter (?:tires|tyres|wheels)|winterreifen/i.test(extraLabel(extra));
 const planLabel = plan => plan?.title || plan?.name || plan?.label || '';
 const isUnlimited = plan => /unlimited|unbegrenzt/i.test(planLabel(plan));
@@ -511,7 +579,9 @@ function updateExtraChoices(options, changed) {
 
 async function prepareOptions() {
   const offer = current(), preferences = rentalKey();
-  if (state.options?.offerId === offer.offer_id && state.options.preferences === preferences) return;
+  if (state.options?.offerId === offer.offer_id && state.options.preferences === preferences) {
+    syncStageAddons(state.options); return;
+  }
   const unavailable = [];
   const draft = await api('draft', { offerId: offer.offer_id });
   const plans = list(draft.mileage, 'plans', 'mileage_plans');
@@ -529,6 +599,8 @@ async function prepareOptions() {
   const extras = list(extraData, 'addons', 'add_ons');
   state.options = { offerId: offer.offer_id, plans, plan: plan?.plan_number, initialPlan: plan?.plan_number, packages, packageId: selected.id, initialPackageId: selected.id, extras, codes: [], unavailablePlans: unavailable };
   updateExtraChoices(state.options, state.trip);
+  state.options.baseUnavailable = [...state.options.unavailable];
+  syncStageAddons(state.options);
   state.optionsDirty = false;
   state.extrasPage = 0;
 }
@@ -601,11 +673,13 @@ function captureOptions() {
   const form = $('#options-form'); if (!form || !state.options) return;
   const values = new FormData(form), visible = state.options.extras.slice(state.extrasPage * 2, state.extrasPage * 2 + 2).map(e => e.charge_code);
   state.options.codes = [...state.options.codes.filter(c => !visible.includes(c)), ...values.getAll('extra')];
+  state.addonCodes = [...new Set([...state.addonCodes.filter(code => !visible.includes(code)), ...state.options.codes.filter(code => visible.includes(code) && addonByCode.has(code))])];
+  state.addonTouched = true;
   state.options.plan = values.get('plan'); state.options.packageId = values.get('packageId');
 }
 async function applyOptions() {
   captureOptions(); const o = state.options;
-  updateExtraChoices(o, state.trip);
+  syncStageAddons(o);
   if (o.unavailable.length) {
     render();
     throw new Error(`This car cannot provide: ${o.unavailable.join(', ')}. Choose another car to keep these requirements.`);
@@ -615,6 +689,8 @@ async function applyOptions() {
   if (!protections.packages?.some(p => String(p.id) === String(chosen.id))) throw new Error('Protection options changed. Please choose your car again.');
   const extraData = await api('protection', { packageId: chosen.id });
   o.packages = protections.packages; o.packageId = chosen.id; o.extras = list(extraData, 'addons', 'add_ons');
+  syncStageAddons(o);
+  if (o.unavailable.length) throw new Error(`This car cannot provide: ${o.unavailable.join(', ')}. Choose another car to keep these requirements.`);
   await api('extras', { codes: o.codes });
   o.unavailable = []; o.unavailablePlans = [];
   state.optionsDirty = false;
@@ -790,6 +866,15 @@ const actions = {
 };
 
 document.addEventListener('click', async event => {
+  if (Date.now() < (state.suppressAddonClickUntil || 0)) {
+    event.preventDefault(); return;
+  }
+  const addonRow = event.target.closest('.addon-list-item');
+  if (addonRow && !event.target.closest('button') && !state.busy) {
+    const code = addonRow.dataset.addonDrag;
+    setStageAddon(code, !state.addonCodes.includes(code));
+    return;
+  }
   const button = event.target.closest('button'); if (!button || button.disabled || state.busy) return;
   const d = button.dataset;
   try {
@@ -798,6 +883,8 @@ document.addEventListener('click', async event => {
       if (form) { form.requestSubmit(); return; }
     }
     if (d.action && actions[d.action]) await actions[d.action]();
+    else if (d.addonAdd) setStageAddon(d.addonAdd, true);
+    else if (d.addonRemove) setStageAddon(d.addonRemove, false);
     else if (d.preset) { state.text = d.preset; render(); $('#intent').focus(); }
     else if (d.car !== undefined) switchCar(Number(d.car));
     else if (d.detail) { captureOptions(); state.detail = d.detail; render(); }
@@ -831,6 +918,109 @@ document.addEventListener('click', async event => {
     else if (d.swapResponse) answerSwap(d.swapResponse, d.accept === 'true');
   } catch (e) { toast(e.message); }
 });
+
+document.addEventListener('dragstart', event => {
+  const item = event.target.closest('[data-addon-drag]');
+  if (!item || !addonByCode.has(item.dataset.addonDrag)) return;
+  event.dataTransfer.effectAllowed = 'copy';
+  event.dataTransfer.setData('text/plain', item.dataset.addonDrag);
+});
+document.addEventListener('dragover', event => {
+  const target = event.target.closest('.addon-drop-target');
+  if (!target) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'copy';
+  target.classList.add('is-drop-target');
+});
+document.addEventListener('dragleave', event => {
+  const target = event.target.closest('.addon-drop-target');
+  if (target && !target.contains(event.relatedTarget)) target.classList.remove('is-drop-target');
+});
+document.addEventListener('drop', event => {
+  const target = event.target.closest('.addon-drop-target');
+  if (!target) return;
+  event.preventDefault();
+  target.classList.remove('is-drop-target');
+  setStageAddon(event.dataTransfer.getData('text/plain'), true);
+});
+document.addEventListener('dragend', () => document.querySelector('.addon-drop-target')?.classList.remove('is-drop-target'));
+
+// Mobile browsers do not reliably dispatch HTML drag events. A touch drag
+// starts from the icon immediately, or from the rest of a row after a hold.
+let addonTouch = null;
+function addonTouchPoint(touches, identifier) {
+  return [...touches].find(touch => touch.identifier === identifier);
+}
+function updateAddonTouch(touch) {
+  if (!addonTouch?.ghost) return;
+  addonTouch.x = touch.clientX; addonTouch.y = touch.clientY;
+  addonTouch.moved ||= Math.hypot(touch.clientX - addonTouch.startX, touch.clientY - addonTouch.startY) > 8;
+  addonTouch.ghost.style.transform = `translate3d(${touch.clientX + 12}px, ${touch.clientY - 54}px, 0)`;
+  const stage = document.querySelector('.stage-with-addons');
+  if (stage) {
+    const bounds = stage.getBoundingClientRect();
+    if (touch.clientY < bounds.top + 90) stage.scrollTop -= 20;
+    else if (touch.clientY > bounds.bottom - 70) stage.scrollTop += 20;
+  }
+  const target = document.elementFromPoint(touch.clientX, touch.clientY)?.closest('.addon-drop-target');
+  document.querySelector('.addon-drop-target')?.classList.toggle('is-drop-target', Boolean(target));
+}
+function startAddonTouch() {
+  if (!addonTouch || addonTouch.ghost) return;
+  const addon = addonByCode.get(addonTouch.code);
+  if (!addon) return;
+  const ghost = document.createElement('div');
+  ghost.className = 'addon-touch-ghost';
+  ghost.innerHTML = `<span aria-hidden="true">${addon.icon}</span>${escape(addon.name)}`;
+  document.body.append(ghost);
+  addonTouch.ghost = ghost;
+  document.body.classList.add('addon-touch-dragging');
+  updateAddonTouch({ clientX: addonTouch.x, clientY: addonTouch.y });
+}
+function endAddonTouch(touch, cancelled = false) {
+  if (!addonTouch) return;
+  clearTimeout(addonTouch.timer);
+  const active = Boolean(addonTouch.ghost);
+  if (active && touch) updateAddonTouch(touch);
+  const target = active && !cancelled && addonTouch.moved
+    ? document.elementFromPoint(addonTouch.x, addonTouch.y)?.closest('.addon-drop-target') : null;
+  const code = addonTouch.code;
+  addonTouch.ghost?.remove();
+  document.body.classList.remove('addon-touch-dragging');
+  document.querySelector('.addon-drop-target')?.classList.remove('is-drop-target');
+  if (active && addonTouch.moved) state.suppressAddonClickUntil = Date.now() + 450;
+  addonTouch = null;
+  if (target) setStageAddon(code, true);
+}
+document.addEventListener('touchstart', event => {
+  if (event.touches.length !== 1 || state.busy) return;
+  const row = event.target.closest('.addon-list-item');
+  if (!row || event.target.closest('button')) return;
+  const code = row.dataset.addonDrag;
+  if (!addonByCode.has(code) || state.addonCodes.includes(code)) return;
+  const touch = event.touches[0];
+  addonTouch = { code, identifier: touch.identifier, startX: touch.clientX, startY: touch.clientY, x: touch.clientX, y: touch.clientY, moved: false, ghost: null, timer: null };
+  if (event.target.closest('.addon-list-icon')) startAddonTouch();
+  else addonTouch.timer = setTimeout(startAddonTouch, 220);
+}, { passive: true });
+document.addEventListener('touchmove', event => {
+  if (!addonTouch) return;
+  const touch = addonTouchPoint(event.touches, addonTouch.identifier);
+  if (!touch) return;
+  if (!addonTouch.ghost) {
+    if (Math.hypot(touch.clientX - addonTouch.startX, touch.clientY - addonTouch.startY) > 8) {
+      clearTimeout(addonTouch.timer); addonTouch = null;
+    }
+    return;
+  }
+  event.preventDefault();
+  updateAddonTouch(touch);
+}, { passive: false });
+document.addEventListener('touchend', event => {
+  const touch = addonTouch && addonTouchPoint(event.changedTouches, addonTouch.identifier);
+  if (touch) endAddonTouch(touch);
+});
+document.addEventListener('touchcancel', () => endAddonTouch(null, true));
 
 document.addEventListener('submit', async event => {
   const form = event.target; event.preventDefault();
