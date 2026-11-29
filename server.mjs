@@ -212,12 +212,15 @@ function bookingArgs(s) {
   return { booking_id: need(s.booking?.booking_id, 'Choose a car first.'), currency: s.booking.currency || 'EUR' };
 }
 
-const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/auth.js': ['auth.js', 'text/javascript'], '/context.js': ['context.js', 'text/javascript'], '/storage.js': ['storage.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/icon.svg': ['icon.svg', 'image/svg+xml'] };
+const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/auth.js': ['auth.js', 'text/javascript'], '/context.js': ['context.js', 'text/javascript'], '/storage.js': ['storage.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/interface.css': ['interface.css', 'text/css'], '/icon.svg': ['icon.svg', 'image/svg+xml'] };
+for (const brand of ['bmw', 'mercedes', 'audi', 'volkswagen', 'mini', 'porsche', 'volvo']) {
+  files[`/brands/${brand}.svg`] = [`brands/${brand}.svg`, 'image/svg+xml'];
+}
 const server = http.createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' https://www.sixt.com blob: data:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' https://www.sixt.com blob: data:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-src https://my.spline.design; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
   const path = new URL(req.url, 'http://localhost').pathname;
   try {
     if (req.method === 'GET' && path === '/api/health') {

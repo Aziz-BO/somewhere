@@ -14,7 +14,7 @@ const memory = loadMemory();
 const strippedTripFacts = memory.events.some(event => event.kind === 'age' || Object.keys(cleanFacts(event.facts)).some(key => !Object.hasOwn(preferenceFacts(event.facts), key)));
 memory.events = memory.events.filter(event => event.kind !== 'age').map(event => ({ ...event, facts: preferenceFacts(event.facts) }));
 if (strippedTripFacts) saveMemory(memory);
-const state = { screen: 'home', index: 0, offers: [], detail: '', ai: false, drawer: '', historyPage: 0, memoryPage: 0, bookingPage: 0, checkoutTab: 'driver', driverPage: 0, driver: {}, consent: [], text: '', compose: '', attachment: null, editId: null, location: null, branches: [], extrasPage: 0, proposals: {}, demoCustomer: 'you', user: currentUser(), tripId: '', preferenceEdits: {} };
+const state = { screen: 'home', index: 0, offers: [], detail: '', ai: false, drawer: '', historyPage: 0, memoryPage: 0, bookingPage: 0, checkoutTab: 'driver', driverPage: 0, driver: {}, consent: [], text: '', compose: '', attachment: null, attachmentTarget: 'hub', editId: null, location: null, branches: [], extrasPage: 0, proposals: {}, demoCustomer: 'you', user: currentUser(), tripId: '', preferenceEdits: {}, requiredTripFields: [], requiredTripStep: 0, recordingTarget: 'hub' };
 const labels = { pickup: 'Pickup', return: 'Return', destination: 'Destination', pickupDate: 'Pickup date', returnDate: 'Return date', pickupTime: 'Pickup time', returnTime: 'Return time', driverAge: 'Driver age at pickup', passengers: 'People', bags: 'Bags', automatic: 'Automatic', electric: 'Electric only', childSeat: 'Child seat', seatType: 'Seat type', additionalDriver: 'Second driver', crossBorder: 'Cross-border', snowChains: 'Snow chains', winterTires: 'Winter tyres', manual: 'Manual transmission', vehicleCategory: 'Vehicle type', vehicleMake: 'Make', mileage: 'Mileage', protection: 'Protection' };
 const extraKeys = { childSeat: 'CS', additionalDriver: 'AD', crossBorder: 'UF', snowChains: 'SC', winterTires: '' };
 const formatFact = (key, value) => key === 'extraRequests'
@@ -29,6 +29,16 @@ const imageFor = o => o?.vehicle_images_v2?.[0]?.images?.[0]?.medium_url?.starts
 const list = (data, ...keys) => keys.map(k => data?.[k]).find(Array.isArray) || [];
 const field = (label, name, value, type = 'text', extra = '') => `<label class="field">${escape(label)}<input name="${name}" type="${type}" value="${escape(value)}" ${extra}></label>`;
 const icon = (name) => ({ plus: '+', close: '×', down: '⌄', back: '←', next: '→', mic: '●', image: '↥' }[name]);
+const fleetBrands = [
+  { name: 'BMW', icon: 'bmw' }, { name: 'Mercedes-Benz', icon: 'mercedes' },
+  { name: 'Audi', icon: 'audi' }, { name: 'Volkswagen', icon: 'volkswagen' },
+  { name: 'MINI', icon: 'mini' }, { name: 'Porsche', icon: 'porsche' },
+  { name: 'Volvo', icon: 'volvo' },
+];
+function fleetLoop() {
+  const brands = fleetBrands.map(({ name, icon }) => `<li class="fleet-brand"><img src="/brands/${icon}.svg" alt="${escape(name)}" loading="lazy"></li>`).join('');
+  return `<div class="fleet-strip"><span class="fleet-caption">Brands across the SIXT fleet</span><div class="fleet-loop" role="group" aria-label="Brands across the SIXT fleet"><ul class="fleet-track">${brands}</ul><ul class="fleet-track" aria-hidden="true">${brands}</ul></div></div>`;
+}
 function persist() { if (!saveMemory(memory)) toast('Storage is full or unavailable. This visit still works, but changes may not be remembered.'); }
 function addEvent(entry) {
   const event = { id: newId(), at: now(), ...entry };
@@ -85,7 +95,7 @@ async function busy(message, fn) {
   if (state.busy) return;
   state.busy = true;
   const layer = document.createElement('div'); layer.className = 'loading'; layer.setAttribute('role', 'status');
-  layer.innerHTML = `<div class="spinner"></div><h2>${escape(message)}</h2><p>One moment. We’re checking your trip.</p>`;
+  layer.innerHTML = `<div class="radar" aria-hidden="true"><div class="radar-sweep"></div><i class="radar-dot dot-one"></i><i class="radar-dot dot-two"></i><i class="radar-dot dot-three"></i><span class="radar-car">▰</span></div><div class="loading-copy"><p class="eyebrow">SIXT live availability</p><h2>${escape(message)}</h2><p>Finding a car that fits this trip.</p></div>`;
   (document.querySelector('dialog[open]') || document.body).append(layer); app.inert = true;
   const dialog = $('#hub'); if (dialog?.open) dialog.inert = true;
   try { return await fn(); } catch (e) {
@@ -97,6 +107,10 @@ async function busy(message, fn) {
 }
 function show(screen) { state.screen = screen; render(); }
 function render() {
+  document.body.classList.toggle('home-screen', state.screen === 'home');
+  const backdrop = $('.home-backdrop iframe');
+  if (state.screen === 'home' && !backdrop.hasAttribute('src')) backdrop.src = backdrop.dataset.src;
+  if (state.screen !== 'home' && backdrop.hasAttribute('src')) backdrop.removeAttribute('src');
   app.innerHTML = ({ home, cars, checkout })[state.screen]();
   renderAccount();
   $('#open-hub').hidden = false;
@@ -114,8 +128,13 @@ function step(number) { return `<div class="steps" aria-label="Step ${number} of
 function home() {
   const prompt = intakePrompt(state.trip);
   const role = state.branchRole === 'return' ? 'return' : 'pickup';
+  const promptAttachment = state.attachmentTarget === 'intent' ? state.attachment : null;
   const stationChoice = state.branches.length ? `<section class="station-choice" aria-labelledby="station-choice-title"><p class="eyebrow">One quick choice</p><h2 id="station-choice-title">Which SIXT station for ${role === 'pickup' ? 'pickup' : 'return'}?</h2><p>We found a few stations near ${escape(state.trip[role])}. Choose the one that works for your trip.</p><div class="branch-list">${state.branches.slice(state.branchPage * 3, state.branchPage * 3 + 3).map((b, i) => { const l = b.location || b; return `<button class="branch" data-branch="${i + state.branchPage * 3}"><strong>${escape(l.title || l.name || 'SIXT station')}</strong><small>${escape(l.formatted_address || '')}</small></button>`; }).join('')}</div>${pager('branches', state.branchPage, state.branches.length, 3)}</section>` : '';
-  return `<section class="hero"><div class="hero-copy"><div class="eyebrow">Less rental. More living.</div><h1>Go live<br>a little.</h1><p>${escape(state.branches.length ? `Choose your ${role} station to see your cars.` : prompt.question)}</p><form id="intent-form" class="trip-composer"><label class="sr-only" for="intent">Tell us about your trip</label><textarea id="intent" name="intent" maxlength="2000" placeholder="${escape(prompt.example)}">${escape(state.text)}</textarea><button class="primary" type="submit">Find my way <span>↗</span></button></form>${stationChoice}<div class="suggestions"><button data-preset="Two people, one bag. A weekend away.">Weekend away ↗</button><button data-preset="An electric car for a city break.">Go electric ↗</button></div><p class="micro">${missingTripFields(state.trip).length ? 'Share only what is needed for this rental. Add voice or a photo with +' : 'Ready to find your three ways to go.'}</p></div><div class="hero-art" aria-hidden="true"><div class="sun"></div><div class="mountain far"></div><div class="mountain"></div><div class="road"></div><img src="${photo}" alt=""><span>A little further.<br>A lot more possibility.</span></div></section>`;
+  const voicePill = `<button type="button" class="voice-pill" data-action="record-intent" data-state="${state.recording && state.recordingTarget === 'intent' ? 'listening' : 'idle'}" aria-label="${state.recording && state.recordingTarget === 'intent' ? 'Stop voice recording' : 'Record a voice note'}"><span class="voice-pill__capsule"></span><span class="voice-pill__wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span class="voice-pill__time" data-voice-time>${state.recording && state.recordingTarget === 'intent' ? '0:00' : ''}</span><span class="voice-pill__glyph" aria-hidden="true"><span class="voice-pill__mic"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="12" rx="4"></rect><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7"></path></svg></span><span class="voice-pill__stop"></span></span></button>`;
+  const attachmentReady = promptAttachment ? `<div class="intent-attachment">${promptAttachment.kind === 'voice' ? 'Voice note ready' : `${escape(promptAttachment.name)} ready`}<button type="button" class="link-button" data-action="remove-attachment">Remove</button></div>` : '';
+  const heroPrompt = state.branches.length ? `Choose your ${role} station to see your cars.` : prompt.question;
+  const composer = `<form id="intent-form" class="trip-composer"><label class="sr-only" for="intent">Tell us about your trip</label><textarea id="intent" name="intent" maxlength="2000" placeholder="Tell us your plans, or record a voice note.">${escape(state.text)}</textarea>${attachmentReady}<div class="intent-actions"><div class="intent-tools">${voicePill}<button type="button" class="prompt-upload" data-action="upload-intent" aria-label="Attach an image, PDF or text document">↥</button><input type="file" id="intent-attachment-input" accept="image/png,image/jpeg,image/webp,application/pdf,text/plain" hidden></div><button class="primary" type="submit" ${state.recording && state.recordingTarget === 'intent' ? 'disabled' : ''}>Find my way <span>↗</span></button></div></form>`;
+  return `<section class="hero"><div class="hero-copy"><h1 class="hero-title">Your trip starts here.</h1><p>${escape(heroPrompt)}</p>${composer}${inlineTripQuestions()}${stationChoice}<div class="suggestions"><button data-preset="Two people, one bag. A weekend away.">Weekend away ↗</button><button data-preset="An electric car for a city break.">Go electric ↗</button></div><p class="micro">${missingTripFields(state.trip).length ? 'Share only what is needed for this rental. Add a voice note, image or document.' : 'Ready to find your three ways to go.'}</p></div><div class="hero-art" aria-hidden="true"><img src="${photo}" alt=""></div>${fleetLoop()}</section>`;
 }
 function tripLine() { return `${escape(state.location?.title || state.trip.pickup)} → ${escape(state.returnLocation?.title || (state.trip.return === SAME_STATION ? state.trip.pickup : state.trip.return))} · ${escape(state.trip.pickupDate?.slice(5) || '')} — ${escape(state.trip.returnDate?.slice(5) || '')}`; }
 function cars() {
@@ -188,14 +207,14 @@ function renderHub() {
   hydrateMedia();
 }
 function historyView() {
-  const entries = memory.events.filter(e => ['text', 'voice', 'image', 'suggestion'].includes(e.kind)).slice().reverse();
-  return `<div class="history-items">${entries.length ? entries.slice(state.historyPage * 2, state.historyPage * 2 + 2).map(e => `<article class="history-entry"><div class="row"><small>${escape(new Date(e.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))} · ${escape(e.kind)}${e.edited ? ' · edited' : ''}</small><div><button class="link-button" data-edit="${e.id}" aria-label="Edit this message">Edit</button><button class="link-button" data-delete="${e.id}" aria-label="Delete this message">×</button></div></div>${e.mediaId ? e.kind === 'voice' ? `<audio controls preload="metadata" data-media="${e.mediaId}"></audio>` : `<img class="attachment-thumb" data-media="${e.mediaId}" alt="${escape(e.name || 'Uploaded trip image')}">` : ''}<p>${escape(e.text || 'Image attached')}</p></article>`).join('') : '<div class="empty small"><span class="large-symbol">＋</span><h3>Every trip starts somewhere.</h3><p>Type a thought, record a voice note, or attach a cancellation screenshot.</p></div>'}</div>${pager('history', state.historyPage, entries.length, 2)}`;
+  const entries = memory.events.filter(e => ['text', 'voice', 'image', 'document', 'suggestion'].includes(e.kind)).slice().reverse();
+  return `<div class="history-items">${entries.length ? entries.slice(state.historyPage * 2, state.historyPage * 2 + 2).map(e => `<article class="history-entry"><div class="row"><small>${escape(new Date(e.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))} · ${escape(e.kind)}${e.edited ? ' · edited' : ''}</small><div><button class="link-button" data-edit="${e.id}" aria-label="Edit this message">Edit</button><button class="link-button" data-delete="${e.id}" aria-label="Delete this message">×</button></div></div>${e.mediaId ? e.kind === 'voice' ? `<audio controls preload="metadata" data-media="${e.mediaId}"></audio>` : e.kind === 'document' ? `<div class="document-attachment">Document attached · ${escape(e.name || 'Untitled document')}</div>` : `<img class="attachment-thumb" data-media="${e.mediaId}" alt="${escape(e.name || 'Uploaded trip image')}">` : ''}<p>${escape(e.text || (e.kind === 'document' ? 'Document attached' : 'Image attached'))}</p></article>`).join('') : '<div class="empty small"><span class="large-symbol">＋</span><h3>Every trip starts somewhere.</h3><p>Type a thought, record a voice note, or attach a trip document.</p></div>'}</div>${pager('history', state.historyPage, entries.length, 2)}`;
 }
 function composer() {
   const attachment = state.attachment;
   const refining = isRefiningRental() && !state.editId;
   const example = refining ? 'We need 7 seats and a booster seat.' : 'Plans changed? Tell me. Or add a screenshot…';
-  return `<form id="message-form" class="hub-composer"><div class="compose-status">${state.editId ? 'Editing replaces the previous message.' : 'Saved on this device. You can edit or remove any message.'}</div>${attachment ? `<div class="attachment-ready">${attachment.kind === 'voice' ? 'Voice note ready' : escape(attachment.name)} <button type="button" class="link-button" data-action="remove-attachment">Remove</button></div>` : ''}<label class="sr-only" for="message">${refining ? 'Update your rental' : 'Add text or edit your voice transcript'}</label><textarea id="message" name="message" maxlength="2000" placeholder="${escape(example)}">${escape(state.compose)}</textarea><div class="composer-actions"><div><button type="button" class="round ${state.recording ? 'recording' : ''}" data-action="record" aria-label="${state.recording ? 'Stop voice recording' : 'Record a voice note'}">${state.recording ? '■' : '●'}</button><button type="button" class="round" data-action="upload" aria-label="Upload a trip image or train cancellation screenshot">↥</button><input type="file" id="attachment-input" accept="image/png,image/jpeg,image/webp" hidden></div><button class="primary" ${state.recording ? 'disabled' : ''}>${state.editId ? 'Save & update ↗' : refining ? 'Send' : 'Update my trip ↗'}</button></div><p class="micro">${state.recording ? 'Recording… tap ■ to stop. Maximum 60 seconds.' : 'Voice notes and images stay with this trip.'}</p></form>`;
+  return `<form id="message-form" class="hub-composer"><div class="compose-status">${state.editId ? 'Editing replaces the previous message.' : 'Saved on this device. You can edit or remove any message.'}</div>${attachment ? `<div class="attachment-ready">${attachment.kind === 'voice' ? 'Voice note ready' : escape(attachment.name)} <button type="button" class="link-button" data-action="remove-attachment">Remove</button></div>` : ''}<label class="sr-only" for="message">${refining ? 'Update your rental' : 'Add text or edit your voice transcript'}</label><textarea id="message" name="message" maxlength="2000" placeholder="${escape(example)}">${escape(state.compose)}</textarea><div class="composer-actions"><div><button type="button" class="round ${state.recording ? 'recording' : ''}" data-action="record" aria-label="${state.recording ? 'Stop voice recording' : 'Record a voice note'}">${state.recording ? '■' : '●'}</button><button type="button" class="round" data-action="upload" aria-label="Upload a trip image or document">↥</button><input type="file" id="attachment-input" accept="image/png,image/jpeg,image/webp,application/pdf,text/plain" hidden></div><button class="primary" ${state.recording ? 'disabled' : ''}>${state.editId ? 'Save & update ↗' : refining ? 'Send' : 'Update my trip ↗'}</button></div><p class="micro">${state.recording ? 'Recording… tap ■ to stop. Maximum 60 seconds.' : 'Voice notes, images and documents stay with this trip.'}</p></form>`;
 }
 function memoryView() {
   const ctx = context(), rows = Object.entries(ctx.facts);
@@ -243,20 +262,26 @@ function openAccount() {
 function requiredTripDetails() {
   const missing = missingTripFields(state.trip);
   if (!missing.length) return false;
+  state.requiredTripFields = missing; state.requiredTripStep = 0;
+  show('home');
+  return true;
+}
+function inlineTripQuestions() {
+  const fields = state.requiredTripFields;
+  if (!fields.length) return '';
+  const step = Math.min(state.requiredTripStep, fields.length - 1);
+  const key = fields[step];
   const labels = {
     pickup: 'Where will you pick up the car?',
     return: 'Where will you return the car?',
     pickupDate: 'First rental day',
     returnDate: 'Last rental day',
   };
-  const fields = missing.map(key => {
-    if (key === 'pickup' || key === 'return') return field(labels[key], key, '', 'text', 'required maxlength="200"');
-    const minimum = key === 'returnDate' ? state.trip.pickupDate || date(new Date()) : date(new Date());
-    return field(labels[key], key, state.trip[key], 'date', `required min="${minimum}"`);
-  }).join('');
-  const buttons = '<button class="link-button" data-action="close-modal">Back to prompt</button>';
-  modal('A few details to find your car.', `<p>Share the missing trip details and we’ll show live matches. You only need the pickup, return and rental days.</p><form id="required-trip-form" class="required-trip-form">${fields}<button class="primary orange full">See matching cars <span>→</span></button></form>`, buttons);
-  return true;
+  const input = key === 'pickup' || key === 'return'
+    ? field(labels[key], key, state.trip[key] === SAME_STATION ? '' : state.trip[key], 'text', 'required maxlength="200"')
+    : field(labels[key], key, state.trip[key], 'date', `required min="${key === 'returnDate' ? state.trip.pickupDate || date(new Date()) : date(new Date())}"`);
+  const actionLabel = step + 1 === fields.length ? 'See matching cars' : 'Continue';
+  return `<section class="trip-questions" aria-labelledby="trip-questions-title"><div class="stepper-track" aria-label="Question ${step + 1} of ${fields.length}">${fields.map((_, index) => `<i class="${index < step ? 'complete' : index === step ? 'active' : ''}">${index + 1}</i>`).join('')}</div><div><p class="eyebrow">Trip details · ${step + 1} of ${fields.length}</p><h2 id="trip-questions-title">${escape(labels[key])}</h2><p>We only ask what is needed for this search.</p></div><form id="required-trip-form" class="required-trip-form">${input}<div class="question-actions">${step ? '<button type="button" class="secondary" data-action="trip-step-back">Back</button>' : ''}<button class="primary orange">${actionLabel} <span>→</span></button></div></form></section>`;
 }
 
 async function resolveLocation() {
@@ -614,8 +639,15 @@ function answerSwap(id, accept) {
   memory.swaps[index] = request; persist(); renderHub(); render();
 }
 
-let recorder, speech, recordStream, recordTimer;
-async function recordVoice() {
+let recorder, speech, recordStream, recordTimer, voiceTimer;
+function renderRecordingTarget() { if (state.recordingTarget === 'intent') render(); else renderHub(); }
+function updateVoiceTime() {
+  const label = document.querySelector('[data-voice-time]');
+  if (!label || !state.recordStartedAt) return;
+  const seconds = Math.floor((Date.now() - state.recordStartedAt) / 1000);
+  label.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+async function recordVoice(target = 'hub') {
   if (state.recording) { recorder.stop(); speech?.stop(); return; }
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error('Recording needs HTTPS or localhost and a supported browser. You can still type your message.');
   recordStream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -623,20 +655,23 @@ async function recordVoice() {
   try { recorder = new MediaRecorder(recordStream); } catch (e) { recordStream.getTracks().forEach(t => t.stop()); throw e; }
   recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
   recorder.onstop = () => {
-    clearTimeout(recordTimer); recordStream.getTracks().forEach(t => t.stop()); speech?.stop();
+    clearTimeout(recordTimer); clearInterval(voiceTimer); recordStream.getTracks().forEach(t => t.stop()); speech?.stop();
     state.attachment = { kind: 'voice', blob: new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }), name: 'Voice note' };
-    state.recording = false; renderHub();
-    if (!state.compose.trim()) toast('Recording saved. Add a transcript below; speech recognition is unavailable or didn’t hear words.');
+    state.attachmentTarget = target; state.recording = false; renderRecordingTarget();
+    const text = target === 'intent' ? state.text : state.compose;
+    if (!text.trim()) toast('Voice note saved. Add a short trip description if your browser did not produce a transcript.');
   };
-  recorder.onerror = () => { recordStream.getTracks().forEach(t => t.stop()); clearTimeout(recordTimer); state.recording = false; speech?.stop(); renderHub(); toast('Recording failed. Please try again or type.'); };
-  recorder.start(); state.recording = true; renderHub();
+  recorder.onerror = () => { recordStream.getTracks().forEach(t => t.stop()); clearTimeout(recordTimer); clearInterval(voiceTimer); state.recording = false; speech?.stop(); renderRecordingTarget(); toast('Recording failed. Please try again or type.'); };
+  recorder.start(); state.recording = true; state.recordingTarget = target; state.recordStartedAt = Date.now(); renderRecordingTarget(); voiceTimer = setInterval(updateVoiceTime, 250);
   recordTimer = setTimeout(() => { if (recorder.state === 'recording') recorder.stop(); }, 60000);
   const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (Speech) {
     speech = new Speech(); speech.lang = 'en-US'; speech.continuous = true; speech.interimResults = false;
     speech.onresult = e => {
       let text = ''; for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) text += `${e.results[i][0].transcript} `;
-      state.compose = `${state.compose} ${text}`.trim(); if ($('#message')) $('#message').value = state.compose;
+      const key = target === 'intent' ? 'text' : 'compose';
+      state[key] = `${state[key]} ${text}`.trim();
+      const input = $(target === 'intent' ? '#intent' : '#message'); if (input) input.value = state[key];
     };
     speech.onerror = () => {}; try { speech.start(); } catch { /* Recorded audio still works without speech recognition. */ }
   }
@@ -649,6 +684,7 @@ const actions = {
   'open-hub': () => openHub(), 'open-bookings': () => openHub('bookings'), 'close-hub': closeHub,
   'close-modal': () => $('#modal').close(),
   'prev-car': () => switchCar(state.index - 1), 'next-car': () => switchCar(state.index + 1),
+  'trip-step-back': () => { state.requiredTripStep = Math.max(0, state.requiredTripStep - 1); show('home'); },
   'toggle-details': () => { state.detail = state.detail ? '' : 'trip'; render(); },
   'age-info': () => openAgeForm(),
   choose: chooseCar,
@@ -662,9 +698,11 @@ const actions = {
   'review-next': () => { state.reviewPage = Math.min((state.reviewPage || 0) + 1, Math.max(1, Math.ceil(state.summary.terms.length / 2))); render(); },
   'review-prev': () => { state.reviewPage = Math.max(0, (state.reviewPage || 0) - 1); render(); },
   breakdown: () => modal('Every part of your rental.', `<p>${escape(state.summary.driver?.first_name)} ${escape(state.summary.driver?.last_name)} · ${escape(state.summary.driver?.email)}</p><div class="breakdown">${(state.summary.price_breakdown || []).map(g => (g.lines || []).map(l => `<p><span>${escape(l.description)}</span><strong>${escape(l.amount)} ${escape(l.currency)}</strong></p>`).join('')).join('')}</div>`),
-  record: recordVoice,
+  record: () => recordVoice('hub'),
+  'record-intent': () => recordVoice('intent'),
   upload: () => $('#attachment-input').click(),
-  'remove-attachment': () => { state.attachment = null; renderHub(); },
+  'upload-intent': () => $('#intent-attachment-input').click(),
+  'remove-attachment': () => { const target = state.attachmentTarget; state.attachment = null; target === 'intent' ? render() : renderHub(); },
   'clear-age': () => {
     memory.events = memory.events.filter(e => e.kind !== 'age').map(e => {
       const facts = { ...e.facts }; delete facts.driverAge; return { ...e, facts };
@@ -738,13 +776,17 @@ document.addEventListener('submit', async event => {
       state.user = await signIn(data.username, data.password);
       $('#modal').close(); renderAccount(); toast(`Signed in as ${state.user.displayName}.`);
     }
-    else if (form.id === 'intent-form') await busy('Finding your three ways to go', () => processMessage(data.intent, null, null, true));
+    else if (form.id === 'intent-form') await busy('Finding your three ways to go', () => processMessage(data.intent, state.attachmentTarget === 'intent' ? state.attachment : null, null, true));
     else if (form.id === 'message-form') await busy('Updating your trip', () => processMessage(data.message, state.attachment, state.editId));
     else if (form.id === 'required-trip-form') {
       const facts = cleanFacts(data);
-      const days = { ...state.trip, ...facts };
-      if (days.returnDate <= days.pickupDate) throw new Error('Choose a last rental day after the first rental day.');
-      addEvent({ kind: 'manual', facts }); updateTrip(facts); state.requoteNote = ''; $('#modal').close(); await busy('Finding your three ways to go', search);
+      updateTrip(facts);
+      if (state.requiredTripStep + 1 < state.requiredTripFields.length) {
+        state.requiredTripStep += 1; show('home'); return;
+      }
+      if (state.trip.returnDate <= state.trip.pickupDate) throw new Error('Choose a last rental day after the first rental day.');
+      addEvent({ kind: 'manual', facts: cleanFacts(state.trip) }); state.requiredTripFields = []; state.requiredTripStep = 0; state.requoteNote = '';
+      await busy('Finding your three ways to go', search);
     } else if (form.id === 'trip-form' || form.id === 'needs-form') {
       const facts = cleanFacts(form.id === 'needs-form' ? { ...data, automatic: data.transmission === 'automatic', manual: data.transmission === 'manual', ...Object.fromEntries(['electric', ...Object.keys(extraKeys)].map(k => [k, Boolean(data[k])])) } : data);
       addEvent({ kind: 'manual', facts }); updateTrip(facts); state.requoteNote = ''; await busy('Updating your matches', search);
@@ -772,10 +814,17 @@ document.addEventListener('input', e => {
 document.addEventListener('change', async event => {
   const el = event.target;
   try {
-    if (el.id === 'attachment-input') {
+    if (el.id === 'attachment-input' || el.id === 'intent-attachment-input') {
       const file = el.files[0]; if (!file) return;
-      if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 3 * 1024 * 1024) throw new Error('Choose a PNG, JPG or WebP image under 3 MB.');
-      state.attachment = { kind: 'image', blob: file, name: file.name }; renderHub();
+      if (!['image/png', 'image/jpeg', 'image/webp', 'application/pdf', 'text/plain'].includes(file.type) || file.size > 3 * 1024 * 1024) throw new Error('Choose a PNG, JPG, WebP, PDF or text file under 3 MB.');
+      const target = el.id === 'intent-attachment-input' ? 'intent' : 'hub';
+      state.attachment = { kind: file.type.startsWith('image/') ? 'image' : 'document', blob: file, name: file.name };
+      state.attachmentTarget = target;
+      if (file.type === 'text/plain') {
+        const content = (await file.text()).slice(0, 2000);
+        if (target === 'intent') state.text = content; else state.compose = content;
+      }
+      target === 'intent' ? render() : renderHub();
     } else if (el.id === 'remember') {
       memory.remember = el.checked;
       if (!memory.remember) {
