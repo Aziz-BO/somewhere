@@ -8,13 +8,15 @@ const app = $('#app');
 const photo = 'https://www.sixt.com/fileadmin2/files/global/sideview/user_upload/fleet/png/752x500/vw-id7-stationwagon-grey-2025.png';
 const date = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const defaults = { pickup: '', return: '', pickupDate: '', returnDate: '', pickupTime: '10:00', returnTime: '10:00', driverAge: '', passengers: 1, bags: 0, automatic: false, manual: false, electric: false, vehicleCategory: '', vehicleMake: '', childSeat: false, additionalDriver: false, crossBorder: false, snowChains: false, winterTires: false, mileage: '', protection: '' };
-const memory = loadMemory();
+const initialUser = currentUser();
+const storageScope = initialUser?.username || 'guest';
+const memory = loadMemory(storageScope);
 // A past rental route is never reused as personal context. Keep only explicit
 // add-on and vehicle preferences when upgrading an existing browser profile.
 const strippedTripFacts = memory.events.some(event => event.kind === 'age' || Object.keys(cleanFacts(event.facts)).some(key => !Object.hasOwn(preferenceFacts(event.facts), key)));
 memory.events = memory.events.filter(event => event.kind !== 'age').map(event => ({ ...event, facts: preferenceFacts(event.facts) }));
-if (strippedTripFacts) saveMemory(memory);
-const state = { screen: 'home', index: 0, offers: [], detail: '', ai: false, drawer: '', historyPage: 0, memoryPage: 0, bookingPage: 0, checkoutTab: 'driver', driverPage: 0, driver: {}, consent: [], text: '', compose: '', attachment: null, attachmentTarget: 'hub', editId: null, location: null, branches: [], extrasPage: 0, proposals: {}, demoCustomer: 'you', user: currentUser(), tripId: '', preferenceEdits: {}, requiredTripFields: [], requiredTripStep: 0, recordingTarget: 'hub', searchRetryable: false, lastSubmittedPrompt: '' };
+if (strippedTripFacts) saveMemory(memory, storageScope);
+const state = { screen: 'home', index: 0, offers: [], detail: '', ai: false, drawer: '', historyPage: 0, memoryPage: 0, bookingPage: 0, checkoutTab: 'driver', driverPage: 0, driver: {}, consent: [], text: '', compose: '', attachment: null, attachmentTarget: 'hub', editId: null, location: null, branches: [], extrasPage: 0, proposals: {}, demoCustomer: 'you', user: initialUser, tripId: '', preferenceEdits: {}, requiredTripFields: [], requiredTripStep: 0, recordingTarget: 'hub', searchRetryable: false, lastSubmittedPrompt: '' };
 const labels = { pickup: 'Pickup', return: 'Return', destination: 'Destination', pickupDate: 'Pickup date', returnDate: 'Return date', pickupTime: 'Pickup time', returnTime: 'Return time', driverAge: 'Driver age at pickup', passengers: 'People', bags: 'Bags', automatic: 'Automatic', electric: 'Electric only', childSeat: 'Child seat', seatType: 'Seat type', additionalDriver: 'Second driver', crossBorder: 'Cross-border', snowChains: 'Snow chains', winterTires: 'Winter tyres', manual: 'Manual transmission', vehicleCategory: 'Vehicle type', vehicleMake: 'Make', mileage: 'Mileage', protection: 'Protection' };
 const extraKeys = { childSeat: 'CS', additionalDriver: 'AD', crossBorder: 'UF', snowChains: 'SC', winterTires: '' };
 const formatFact = (key, value) => key === 'extraRequests'
@@ -39,7 +41,7 @@ function fleetLoop() {
   const brands = fleetBrands.map(({ name, icon }) => `<li class="fleet-brand"><img src="/brands/${icon}.svg" alt="${escape(name)}" loading="lazy"></li>`).join('');
   return `<div class="fleet-strip"><span class="fleet-caption">Brands across the SIXT fleet</span><div class="fleet-loop" role="group" aria-label="Brands across the SIXT fleet"><ul class="fleet-track">${brands}</ul><ul class="fleet-track" aria-hidden="true">${brands}</ul></div></div>`;
 }
-function persist() { if (!saveMemory(memory)) toast('Storage is full or unavailable. This visit still works, but changes may not be remembered.'); }
+function persist() { if (!saveMemory(memory, storageScope)) toast('Storage is full or unavailable. This visit still works, but changes may not be remembered.'); }
 function addEvent(entry) {
   const event = { id: newId(), at: now(), ...entry };
   if (Object.hasOwn(event, 'facts')) event.facts = event.kind === 'validated-preference' ? preferenceFacts(event.facts) : {};
@@ -255,7 +257,7 @@ async function hydrateMedia() {
   }
 }
 const transientMedia = new Map();
-async function getMedia(id) { return transientMedia.get(id) || await mediaStore('get', id); }
+async function getMedia(id) { return transientMedia.get(id) || await mediaStore('get', storageScope, id); }
 function closeHub() {
   if (state.recording) { toast('Stop the voice note before closing.'); return; }
   const hub = $('#hub'), loader = hub.querySelector('.loading');
@@ -385,10 +387,10 @@ async function processMessage(text, attachment = null, editId = null, startNewTr
   if (attachment) {
     entry.mediaId = entry.id;
     if (memory.remember) {
-      try { await mediaStore('put', entry.mediaId, attachment.blob); }
+      try { await mediaStore('put', storageScope, entry.mediaId, attachment.blob); }
       catch { transientMedia.set(entry.mediaId, attachment.blob); toast('The attachment is available this visit. Browser storage could not save it.'); }
     } else transientMedia.set(entry.mediaId, attachment.blob);
-  } else if (prior?.mediaId) { await mediaStore('delete', prior.mediaId).catch(() => {}); transientMedia.delete(prior.mediaId); }
+  } else if (prior?.mediaId) { await mediaStore('delete', storageScope, prior.mediaId).catch(() => {}); transientMedia.delete(prior.mediaId); }
   addEvent(entry);
   if (startNewTrip) { resetTrip(); state.lastSubmittedPrompt = text.trim(); }
   updateTrip(parsed.facts);
@@ -698,7 +700,7 @@ async function recordVoice(target = 'hub') {
 const actions = {
   home: () => { state.checkingReservation = null; state.requoteNote = ''; show('home'); },
   account: openAccount,
-  'sign-out': () => { signOut(); state.user = null; $('#modal').close(); renderAccount(); toast('Signed out. You can keep using Somewhere as a guest.'); },
+  'sign-out': () => { signOut(); window.location.reload(); },
   'open-hub': () => openHub(), 'open-bookings': () => openHub('bookings'), 'close-hub': closeHub,
   'close-modal': () => $('#modal').close(),
   'prev-car': () => switchCar(state.index - 1), 'next-car': () => switchCar(state.index + 1),
@@ -732,7 +734,7 @@ const actions = {
   'forget-all': () => modal('Forget this device’s story?', '<p>This deletes your local messages, attachments, preferences and saved reservation references. Existing SIXT reservations are not cancelled.</p>', '<button class="secondary" data-action="close-modal">Keep my story</button><button class="primary" data-action="confirm-forget">Forget everything</button>'),
   'confirm-forget': async () => {
     memory.events = []; memory.reservations = []; memory.swaps = []; persist();
-    transientMedia.clear(); await mediaStore('clear').catch(() => {});
+    transientMedia.clear(); await mediaStore('clear', storageScope).catch(() => {});
     state.attachment = null; state.editId = null; state.compose = ''; state.text = ''; state.confirmation = null; state.proposals = {}; state.historyPage = 0; state.memoryPage = 0; state.bookingPage = 0;
     state.driver = {}; state.options = null; state.summary = null; resetTrip();
     $('#modal').close(); closeHub(); show('home'); toast('Your story and saved media have been removed from this device.');
@@ -762,7 +764,7 @@ document.addEventListener('click', async event => {
     else if (d.delete) {
       const e = memory.events.find(e => e.id === d.delete);
       memory.events = memory.events.filter(e => e.id !== d.delete);
-      if (e?.mediaId) { await mediaStore('delete', e.mediaId).catch(() => {}); transientMedia.delete(e.mediaId); }
+      if (e?.mediaId) { await mediaStore('delete', storageScope, e.mediaId).catch(() => {}); transientMedia.delete(e.mediaId); }
       persist(); state.historyPage = 0; renderHub(); state.offers = []; show('home');
     } else if (d.forget) {
       memory.events = memory.events.map(e => { const facts = { ...e.facts }; delete facts[d.forget]; return { ...e, facts }; });
@@ -792,8 +794,8 @@ document.addEventListener('submit', async event => {
   const data = Object.fromEntries(new FormData(form));
   try {
     if (form.id === 'sign-in-form') {
-      state.user = await signIn(data.username, data.password);
-      $('#modal').close(); renderAccount(); toast(`Signed in as ${state.user.displayName}.`);
+      await signIn(data.username, data.password);
+      window.location.reload();
     }
     else if (form.id === 'intent-form') {
       const unchangedPrompt = data.intent.trim() === state.lastSubmittedPrompt;
@@ -852,8 +854,8 @@ document.addEventListener('change', async event => {
       memory.remember = el.checked;
       if (!memory.remember) {
         for (const entry of memory.events.filter(e => e.mediaId)) { const blob = await getMedia(entry.mediaId).catch(() => null); if (blob) transientMedia.set(entry.mediaId, blob); }
-        await mediaStore('clear').catch(() => {});
-      } else for (const [id, blob] of transientMedia) await mediaStore('put', id, blob).catch(() => {});
+        await mediaStore('clear', storageScope).catch(() => {});
+      } else for (const [id, blob] of transientMedia) await mediaStore('put', storageScope, id, blob).catch(() => {});
       persist(); toast(memory.remember ? 'This story will be remembered on this device.' : 'Saved storage cleared. This story is now for this visit only.');
     } else if (el.closest('#confirm-form') && el.id !== 'explicit-confirm') {
       if (el.name === 'sms') {

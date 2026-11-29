@@ -181,3 +181,16 @@ test('turning memory off clears the story and preserves the opt-out across visit
     assert.equal([...storage.values()].some(v => v.includes('private-story')), false);
   } finally { if (previous === undefined) delete globalThis.localStorage; else globalThis.localStorage = previous; }
 });
+test('saved context is isolated between browser-local user profiles', async () => {
+  const storage = new Map(), previous = globalThis.localStorage;
+  globalThis.localStorage = { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) };
+  try {
+    const { loadMemory, saveMemory } = await import('../public/storage.js');
+    const aziz = loadMemory('aziz');
+    aziz.events.push({ id: 'aziz-preference', kind: 'validated-preference', facts: { electric: true } });
+    saveMemory(aziz, 'aziz');
+    assert.equal(loadMemory('aziz').events.length, 1);
+    assert.deepEqual(loadMemory('another-user').events, []);
+    assert.deepEqual(loadMemory('guest').events, []);
+  } finally { if (previous === undefined) delete globalThis.localStorage; else globalThis.localStorage = previous; }
+});
