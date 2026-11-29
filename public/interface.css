@@ -203,3 +203,16 @@ body.admin-screen{height:auto;min-height:100dvh;background:#edf1eb}body.admin-sc
 .hero-copy:has(.journey-evidence){justify-content:flex-start;overflow-y:auto;overscroll-behavior:contain}
 body.phone-preview .hero-copy:has(.journey-evidence){overflow-y:auto}
 @media(max-width:700px){.journey-evidence{padding:12px}.journey-evidence-facts>span{flex:1 1 calc(50% - 6px);min-width:0}.journey-evidence-head strong{max-width:225px}}
+
+/* Saved account driver and editable setup, on desktop and mobile. */
+#modal:has(#driver-profile-form){max-height:min(88dvh,760px);overflow-y:auto;overscroll-behavior:contain}
+#driver-profile-form{margin-top:14px}
+#driver-profile-form .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#driver-profile-form .field{min-width:0}
+#driver-profile-form .primary{margin-top:14px}
+.saved-driver{display:grid;gap:9px;padding:8px 0 4px}
+.saved-driver h2{font-size:clamp(23px,3vw,30px);letter-spacing:-.04em}
+.saved-driver p:not(.eyebrow){color:#677164;font-size:13px;overflow-wrap:anywhere}
+.saved-driver .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+.saved-driver .row .primary{flex:1 1 180px}
+@media(max-width:700px){#driver-profile-form .grid{grid-template-columns:1fr;gap:10px}#modal:has(#driver-profile-form){max-height:90dvh}.saved-driver .row>*{flex:1 1 100%}}

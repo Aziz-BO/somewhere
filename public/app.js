@@ -1,6 +1,6 @@
-import { cleanFacts, preferenceFacts, memoryFrom, replaceEntry, choiceSignal, threeMatches, mismatches, extractLocal, parseVehicleOpinions, vehicleMatchesTarget, swapCandidate, respondSwap, intakePrompt, missingTripFields, withReturnStation, SAME_STATION, PROTECTION_NAMES, matchesNamedExtra, offerMatchesMake, confirmAge } from './context.js';
+import { cleanFacts, preferenceFacts, memoryFrom, replaceEntry, choiceSignal, threeMatches, mismatches, extractLocal, parseVehicleOpinions, vehicleMatchesTarget, swapCandidate, respondSwap, intakePrompt, missingTripFields, withReturnStation, SAME_STATION, PROTECTION_NAMES, matchesNamedExtra, offerMatchesMake, confirmAge, ageOn } from './context.js';
 import { loadMemory, saveMemory, mediaStore, loadProfiles } from './storage.js';
-import { currentUser, signIn, signOut } from './auth.js';
+import { currentUser, signIn, signOut, driverProfile, saveDriverProfile } from './auth.js';
 import { readPdfEvidence } from './documents.js';
 
 const $ = s => document.querySelector(s);
@@ -20,7 +20,7 @@ const strippedTripFacts = memory.events.some(event => event.kind !== 'age' && Ob
 // Other trip-only facts still do not become long-term context.
 memory.events = memory.events.map(event => event.kind === 'age' ? event : ({ ...event, facts: preferenceFacts(event.facts) }));
 if (strippedTripFacts) saveMemory(memory, storageScope);
-const state = { screen: 'home', index: 0, offers: [], detail: '', ai: false, drawer: '', historyPage: 0, memoryPage: 0, bookingPage: 0, checkoutTab: 'driver', driverPage: 0, driver: {}, consent: [], text: '', compose: '', attachment: null, attachmentTarget: 'hub', editId: null, location: null, branches: [], extrasPage: 0, proposals: {}, demoCustomer: 'you', user: initialUser, tripId: '', preferenceEdits: {}, requiredTripFields: [], requiredTripStep: 0, recordingTarget: 'hub', searchRetryable: false, lastSubmittedPrompt: '' };
+const state = { screen: 'home', index: 0, offers: [], detail: '', ai: false, drawer: '', historyPage: 0, memoryPage: 0, bookingPage: 0, checkoutTab: 'driver', driverPage: 0, driver: {}, usingAccountDriver: true, editingDriver: false, consent: [], text: '', compose: '', attachment: null, attachmentTarget: 'hub', editId: null, location: null, branches: [], extrasPage: 0, proposals: {}, demoCustomer: 'you', user: initialUser, tripId: '', preferenceEdits: {}, requiredTripFields: [], requiredTripStep: 0, recordingTarget: 'hub', searchRetryable: false, lastSubmittedPrompt: '' };
 const labels = { pickup: 'Pickup', return: 'Return', destination: 'Destination', pickupDate: 'Pickup date', returnDate: 'Return date', pickupTime: 'Pickup time', returnTime: 'Return time', driverAge: 'Driver age at pickup', passengers: 'People', bags: 'Bags', automatic: 'Automatic', electric: 'Electric only', childSeat: 'Child seat', seatType: 'Seat type', additionalDriver: 'Second driver', crossBorder: 'Cross-border', snowChains: 'Snow chains', winterTires: 'Winter tyres', manual: 'Manual transmission', vehicleCategory: 'Vehicle type', vehicleMake: 'Make', mileage: 'Mileage', protection: 'Protection' };
 const extraKeys = { childSeat: 'CS', additionalDriver: 'AD', crossBorder: 'UF', snowChains: 'SC', winterTires: '' };
 // The stage shows the complete known catalogue. Availability and prices come
@@ -57,6 +57,12 @@ const savedProfileAge = () => {
   const age = Number(memory.profile?.fixedAge);
   return Number.isInteger(age) && age >= 18 && age <= 99 ? age : null;
 };
+const accountDriver = () => state.user && state.user.username !== 'admin' ? driverProfile(state.user.username) : null;
+const accountDriverAge = pickupDate => {
+  const birthdate = accountDriver()?.date_of_birth;
+  const age = birthdate && pickupDate ? ageOn(birthdate, pickupDate) : null;
+  return Number.isInteger(age) && age >= 18 && age <= 99 ? age : null;
+};
 const money = value => value?.display_amount ? new Intl.NumberFormat('en-DE', { style: 'currency', currency: value.display_amount.currency_code || 'EUR' }).format(Number(value.display_amount.value)) : escape(value || 'Included');
 const imageFor = o => o?.vehicle_images_v2?.[0]?.images?.[0]?.medium_url?.startsWith('https://www.sixt.com/') ? o.vehicle_images_v2[0].images[0].medium_url : photo;
 const list = (data, ...keys) => keys.map(k => data?.[k]).find(Array.isArray) || [];
@@ -81,7 +87,7 @@ function addEvent(entry) {
 function resetTrip() {
   state.searchRetryable = false; state.requiredTripFields = []; state.requiredTripStep = 0; state.lastSubmittedPrompt = '';
   state.documentSummary = null;
-  state.tripId = newId(); state.firstVerifiedAge = null; state.preferenceEdits = {}; state.trip = { ...defaults, ...(savedProfileAge() ? { driverAge: savedProfileAge() } : {}) }; state.addonCodes = []; state.addonTouched = false;
+  state.tripId = newId(); state.firstVerifiedAge = null; state.preferenceEdits = {}; state.usingAccountDriver = true; state.driver = {}; state.trip = { ...defaults, ...(!accountDriver() && savedProfileAge() ? { driverAge: savedProfileAge() } : {}) }; state.addonCodes = []; state.addonTouched = false;
   const saved = context();
   const preferred = [...saved.vehicleOpinions.liked].reverse().concat(saved.facts.vehicleMake || [], saved.brands.preferred || [])
     .find(name => !saved.vehicleOpinions.disliked.some(avoid => vehicleMatchesTarget({ title: name }, avoid)));
@@ -120,6 +126,7 @@ function updateTrip(facts = {}) {
 }
 const hasDriverAge = () => state.trip.driverAge != null && state.trip.driverAge !== '';
 const quoteAge = () => {
+  if (state.usingAccountDriver && accountDriverAge(state.trip.pickupDate)) return accountDriverAge(state.trip.pickupDate);
   if (hasDriverAge()) return state.trip.driverAge;
   const age = context().age;
   return age.min >= 18 ? age.min : age.max < 25 ? 18 : 25;
@@ -276,8 +283,11 @@ function checkout() {
 }
 function driverForm() {
   const d = state.driver;
-  const fixedAge = savedProfileAge();
-  return `<form id="driver-form" class="compact-form"><div class="row"><p class="micro">Use fictional details in this test.</p><button type="button" class="link-button" data-action="demo-driver">Fill demo driver</button></div><div class="grid">${state.driverPage === 0 ? `${field('First name', 'first_name', d.first_name || '', 'text', 'required autocomplete="given-name"')}${field('Last name', 'last_name', d.last_name || '', 'text', 'required autocomplete="family-name"')}${field('Email', 'email', d.email || '', 'email', 'required autocomplete="email"')}${field('Phone (+ country code)', 'phone_number', d.phone_number || '', 'tel', 'required autocomplete="tel"')}${field(fixedAge ? `Date of birth · saved age ${fixedAge}` : 'Date of birth', 'date_of_birth', d.date_of_birth || '', 'date', 'required autocomplete="bday"')}` : `${field('Street and number', 'street', d.street || '', 'text', 'autocomplete="street-address"')}${field('City', 'city', d.city || '', 'text', 'autocomplete="address-level2"')}${field('Postal code', 'zip_code', d.zip_code || '', 'text', 'autocomplete="postal-code"')}${field('Country code', 'country_code', d.country_code || 'DE', 'text', 'required maxlength="2"')}${field('Tax ID, if required', 'tax_id', d.tax_id || '')}`}</div><p class="micro">${state.driverPage === 0 ? fixedAge ? 'This profile quotes at the saved age. Change it from Profile settings only if the driver changed.' : 'SIXT needs driver details to reserve. Your birth date verifies the age used in the final quote.' : 'Driver and address details are sent to SIXT and stay out of your saved context.'}</p><div class="row">${state.driverPage ? '<button type="button" class="quiet" data-action="driver-back">← Driver</button>' : ''}<button class="primary full">${state.driverPage === 0 ? 'Continue' : 'Get final price'} →</button></div></form>`;
+  const fixedAge = accountDriver() ? null : savedProfileAge();
+  if (state.summary && accountDriver() && !state.editingDriver) {
+    return `<div class="saved-driver"><p class="eyebrow">SAVED DRIVER</p><h2>${escape([d.first_name, d.last_name].filter(Boolean).join(' '))}</h2><p>${escape(d.email)} · ${escape(d.phone_number)}</p><p>${escape([d.street, d.city, d.zip_code, d.country_code].filter(Boolean).join(', '))}</p><div class="row"><button type="button" class="secondary" data-action="edit-booking-driver">Edit for this rental</button><button type="button" class="primary" data-checkout="review">Continue to price →</button></div></div>`;
+  }
+  return `<form id="driver-form" class="compact-form"><div class="row"><p class="micro">Use fictional details in this test.</p><button type="button" class="link-button" data-action="demo-driver">Fill demo driver</button></div><div class="grid">${state.driverPage === 0 ? `${field('First name', 'first_name', d.first_name || '', 'text', 'required autocomplete="given-name"')}${field('Last name', 'last_name', d.last_name || '', 'text', 'required autocomplete="family-name"')}${field('Email', 'email', d.email || '', 'email', 'required autocomplete="email"')}${field('Phone (+ country code)', 'phone_number', d.phone_number || '', 'tel', 'required autocomplete="tel"')}${field(fixedAge ? `Date of birth · saved age ${fixedAge}` : 'Date of birth', 'date_of_birth', d.date_of_birth || '', 'date', 'required autocomplete="bday"')}` : `${field('Street and number', 'street', d.street || '', 'text', 'autocomplete="street-address"')}${field('City', 'city', d.city || '', 'text', 'autocomplete="address-level2"')}${field('Postal code', 'zip_code', d.zip_code || '', 'text', 'autocomplete="postal-code"')}${field('Country code', 'country_code', d.country_code || 'DE', 'text', 'required maxlength="2"')}${field('Tax ID, if required', 'tax_id', d.tax_id || '')}`}</div><p class="micro">${state.driverPage === 0 ? fixedAge ? 'This profile quotes at the saved age. Change it from Profile settings only if the driver changed.' : 'SIXT needs driver details to reserve. Your birth date verifies the age used in the final quote.' : 'Driver and address details are sent to SIXT. Changes here apply only to this rental.'}</p><div class="row">${state.driverPage ? '<button type="button" class="quiet" data-action="driver-back">← Driver</button>' : ''}<button class="primary full">${state.driverPage === 0 ? 'Continue' : 'Get final price'} →</button></div></form>`;
 }
 function termText(text = '') {
   return escape(text).replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
@@ -366,15 +376,19 @@ function modal(title, body, buttons = '<button class="primary full" data-action=
 function openAccount() {
   if (state.user?.username === 'admin') { openAdminPanel(); return; }
   if (state.user) {
-    const age = savedProfileAge();
-    modal('Your local profile', `<p>Signed in as <strong>${escape(state.user.displayName)}</strong>.</p><p class="micro">Saved driver age: <strong>${age || 'Collected with your first completed trip'}</strong>. This is used for future quotes.</p>`, '<button class="secondary" data-action="open-settings">Settings</button><button class="secondary" data-action="close-modal">Keep signed in</button><button class="primary" data-action="sign-out">Sign out</button>');
+    const profile = accountDriver();
+    const name = profile ? [profile.first_name, profile.last_name].join(' ') : 'Not set up yet';
+    modal('Your local profile', `<p>Signed in as <strong>${escape(state.user.displayName)}</strong>.</p><p class="micro">Booking driver: <strong>${escape(name)}</strong>. ${profile ? 'These details are used automatically for your next rental.' : 'Add fictional driver details once to speed up future rentals.'}</p>`, '<button class="secondary" data-action="open-settings">Driver details</button><button class="secondary" data-action="close-modal">Keep signed in</button><button class="primary" data-action="sign-out">Sign out</button>');
     return;
   }
   modal('Sign in when you want to.', `<p class="micro">New usernames create a profile on this browser. No email or verification is required, and you can keep using Somewhere as a guest.</p><form id="sign-in-form" class="compact-form"><label class="field">Username<input name="username" required maxlength="40" autocomplete="username"></label><label class="field">Password<input name="password" type="password" required maxlength="200" autocomplete="current-password"></label><label class="field">Gender <small>(optional, only for a new profile)</small><select name="gender"><option value="">Prefer not to share</option><option value="female">Female</option><option value="male">Male</option><option value="nonbinary">Non-binary</option><option value="prefer-not-to-say">Prefer not to say</option></select></label><button class="primary full">Continue →</button></form>`, '');
 }
+function driverFields(d = {}) {
+  return `<div class="grid">${field('First name', 'first_name', d.first_name || '', 'text', 'required autocomplete="given-name"')}${field('Last name', 'last_name', d.last_name || '', 'text', 'required autocomplete="family-name"')}${field('Email', 'email', d.email || '', 'email', 'required autocomplete="email"')}${field('Phone (+ country code)', 'phone_number', d.phone_number || '', 'tel', 'required autocomplete="tel"')}${field('Date of birth', 'date_of_birth', d.date_of_birth || '', 'date', 'required autocomplete="bday"')}${field('Street and number', 'street', d.street || '', 'text', 'required autocomplete="street-address"')}${field('City', 'city', d.city || '', 'text', 'required autocomplete="address-level2"')}${field('Postal code', 'zip_code', d.zip_code || '', 'text', 'required autocomplete="postal-code"')}${field('Country code', 'country_code', d.country_code || 'DE', 'text', 'required maxlength="2"')}${field('Tax ID, if required', 'tax_id', d.tax_id || '')}</div>`;
+}
 function openSettings() {
-  const age = savedProfileAge();
-  modal('Profile settings', `<p class="micro">Your saved age is used to quote future trips. Change it here only when the profile’s driver changes.</p><form id="profile-settings-form" class="compact-form">${field('Driver age at pickup', 'fixedAge', age ?? '', 'number', 'required min="18" max="99"')}<button class="primary full">Save age →</button></form>`, '');
+  if (!state.user || state.user.username === 'admin') return;
+  modal(accountDriver() ? 'Your driver details' : 'Set up your driver', `<p class="micro">Save fictional details once for this browser demo. They stay separate from your trip preferences and can be edited here.</p><form id="driver-profile-form" class="compact-form">${driverFields(accountDriver() || {})}<button class="primary full">Save driver details →</button></form>`, '');
 }
 
 function localAccounts() {
@@ -794,6 +808,12 @@ async function chooseCar() {
     state.proposals[state.checkingReservation] = { offer: current(), at: now() };
     openHub('bookings'); return;
   }
+  if (state.usingAccountDriver && accountDriver()) {
+    const providerMinimum = [current().minimum_driver_age, current().min_driver_age, current().driver_age_minimum, current().rental_requirements?.minimum_driver_age]
+      .map(Number).find(age => Number.isInteger(age) && age >= 18 && age <= 99);
+    if (providerMinimum && quoteAge() < providerMinimum) { toast(`This car needs a driver aged ${providerMinimum} or over at pickup.`); return; }
+    state.confirmedAgeOfferId = current().offer_id;
+  }
   if (state.confirmedAgeOfferId !== current().offer_id) { openAgeConfirmation(current()); return; }
   await busy('Preparing your rental', async () => {
     await prepareOptions();
@@ -805,7 +825,16 @@ async function chooseCar() {
     await api('extras', { codes: state.options.codes });
     state.selected = current();
     addEvent({ kind: 'choice', tripId: state.tripId, preference: choiceSignal(current()) });
-    state.summary = null; state.checkoutTab = 'driver'; state.driverPage = 0; show('checkout');
+    state.summary = null; state.checkoutTab = 'driver'; state.driverPage = 0; state.editingDriver = false;
+    state.driver = state.usingAccountDriver && accountDriver() ? { ...accountDriver() } : state.driver;
+    show('checkout');
+    if (state.usingAccountDriver && accountDriver()) {
+      try { await configureDriverForBooking(); }
+      catch (error) {
+        if (/ERROR_OFFER_NOT_FOUND|offer expired|price changed|session expired|choose a SIXT pickup branch first/i.test(error.message)) throw error;
+        state.editingDriver = true; render(); toast(error.message);
+      }
+    }
   });
 }
 function openAgeConfirmation(offer) {
@@ -898,29 +927,23 @@ async function applyOptions() {
   addEvent({ kind: 'manual', facts }); updateTrip(facts); o.preferences = rentalKey();
   state.summary = null; render(); toast('Rental options saved. The final price will include these choices.');
 }
+async function configureDriverForBooking() {
+  const result = await api('driver', state.driver);
+  if (result.requoteAge !== undefined) {
+    state.firstVerifiedAge = result.requoteAge;
+    updateTrip({ driverAge: result.requoteAge });
+    state.requoteNote = `We verified age ${result.requoteAge} for this trip. These are fresh quotes for that exact age; choose your car once more to continue.`;
+    await search();
+    return;
+  }
+  const missing = result.summary?.missing_driver_fields || result.driver?.missing_driver_fields || [];
+  if (missing.length) throw new Error(`SIXT still needs: ${missing.join(', ')}.`);
+  state.summary = result.summary; state.consent = []; state.reviewPage = 0; state.checkoutTab = 'review'; render();
+}
 async function submitDriver(form) {
   Object.assign(state.driver, Object.fromEntries(new FormData(form)));
   if (state.driverPage === 0) { state.driverPage = 1; render(); return; }
-  await busy('Checking the final price', async () => {
-    const result = await api('driver', state.driver);
-    if (result.requoteAge !== undefined) {
-      const fixedAge = savedProfileAge();
-      if (fixedAge && fixedAge !== result.requoteAge) {
-        throw new Error(`The entered birth date gives age ${result.requoteAge}, but this profile uses age ${fixedAge}. Change the saved age in Settings if the driver changed.`);
-      }
-      // Hold the first verified age until the customer actually confirms this
-      // rental; abandoned drafts must not become profile context.
-      if (!fixedAge) {
-        state.firstVerifiedAge = result.requoteAge;
-      }
-      updateTrip({ driverAge: result.requoteAge });
-      state.requoteNote = `We verified age ${result.requoteAge} for this trip. These are fresh quotes for that exact age; choose your car once more to continue.`;
-      await search(); return;
-    }
-    const missing = result.summary?.missing_driver_fields || result.driver?.missing_driver_fields || [];
-    if (missing.length) throw new Error(`SIXT still needs: ${missing.join(', ')}.`);
-    state.summary = result.summary; state.consent = []; state.reviewPage = 0; state.checkoutTab = 'review'; render();
-  });
+  await busy('Checking the final price', configureDriverForBooking);
 }
 async function confirmReservation() {
   if (!$('#explicit-confirm')?.checked) return;
@@ -932,7 +955,7 @@ async function confirmReservation() {
     // keeps abandoned car choices from affecting future recommendations.
     recordValidatedPreferences();
     recordAddonDecision();
-    if (!savedProfileAge() && state.firstVerifiedAge) {
+    if (!accountDriver() && !savedProfileAge() && state.firstVerifiedAge) {
       memory.profile = { ...memory.profile, fixedAge: state.firstVerifiedAge, fixedAt: now() };
     }
     const addons = state.addonCodes.map(code => addonByCode.get(code)).filter(Boolean).map(addon => ({ code: addon.code, name: addon.name }));
@@ -940,7 +963,7 @@ async function confirmReservation() {
     if (!memory.reservations.some(b => b.reference === reference)) memory.reservations.unshift({
       id: newId(), tripId: state.tripId, reference, customer: 'you', offer: state.selected,
       trip: { ...state.trip }, addons, price: state.summary.total_price, at: now(), demo: false,
-      driver: { name: driverName || 'Customer', ageAtPickup: state.trip.driverAge || null },
+      driver: { name: driverName || 'Customer', ageAtPickup: quoteAge() || null },
     });
     state.bookingPage = 0;
     persist(); render();
@@ -1050,6 +1073,7 @@ const actions = {
   'load-options': () => busy('Loading mileage, protection and extras', async () => { await prepareOptions(); render(); }),
   'back-cars': () => { state.detail = ''; show('cars'); },
   'driver-back': () => { Object.assign(state.driver, Object.fromEntries(new FormData($('#driver-form')))); state.driverPage = 0; render(); },
+  'edit-booking-driver': () => { state.editingDriver = true; state.usingAccountDriver = false; state.driverPage = 0; const age = accountDriverAge(state.trip.pickupDate); if (age) updateTrip({ driverAge: age }); state.summary = null; render(); },
   'demo-driver': () => {
     const y = Number(state.trip.pickupDate.slice(0, 4)) - quoteAge();
     Object.assign(state.driver, { first_name: 'Alex', last_name: 'Demo', email: 'alex.demo@example.com', phone_number: '+4915112345678', date_of_birth: `${y}-01-01`, street: 'Teststrasse 1', city: 'Munich', zip_code: '80331', country_code: 'DE' }); render();
@@ -1254,15 +1278,14 @@ document.addEventListener('submit', async event => {
       await signIn(data.username, data.password, data.gender);
       window.location.reload();
     }
-    else if (form.id === 'profile-settings-form') {
-      const age = Number(data.fixedAge);
-      if (!Number.isInteger(age) || age < 18 || age > 99) throw new Error('Enter a driver age between 18 and 99.');
-      memory.profile = { ...memory.profile, fixedAge: age, fixedAt: now() };
-      persist();
-      updateTrip({ driverAge: age });
+    else if (form.id === 'driver-profile-form') {
+      const age = ageOn(data.date_of_birth, date(new Date()));
+      if (age < 18 || age > 99) throw new Error('Enter a driver birth date giving an age between 18 and 99.');
+      saveDriverProfile(state.user?.username, data);
+      state.usingAccountDriver = true;
       state.offers = []; state.availability = null; state.options = null; state.summary = null;
       $('#modal').close(); show('home');
-      toast(`Saved age ${age}. Your next quote will use it from the start.`);
+      toast('Driver details saved. Future rentals will use them automatically.');
     }
     else if (form.id === 'intent-form') {
       const unchangedPrompt = data.intent.trim() === state.lastSubmittedPrompt;
@@ -1341,3 +1364,4 @@ $('#hub').addEventListener('close', () => { state.drawer = ''; clearURLs(); });
 window.addEventListener('pagehide', () => { recordStream?.getTracks().forEach(t => t.stop()); speech?.stop(); clearTimeout(recordTimer); });
 fetch('/api/health').then(r => r.json()).then(d => { state.ai = d.ai; }).catch(() => toast('Cannot reach the app server. Please refresh.'));
 render();
+if (initialUser && initialUser.username !== 'admin' && !accountDriver()) openSettings();
