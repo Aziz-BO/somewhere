@@ -183,6 +183,7 @@ function render() {
   if (state.screen !== 'home' && backdrop.hasAttribute('src')) backdrop.removeAttribute('src');
   app.innerHTML = ({ home, cars, checkout, admin: adminPage })[state.screen]();
   renderAccount();
+  if (state.screen === 'admin') renderAdminBrandChart();
   $('#open-hub').hidden = state.screen === 'admin';
   $('#open-hub').setAttribute('aria-label', memory.swaps.some(s => s.status === 'pending') ? 'Add to your trip. New swap notification.' : 'Add to your trip and open history');
   $('#open-hub').classList.toggle('has-notice', memory.swaps.some(s => s.status === 'pending'));
@@ -372,6 +373,79 @@ function openAdminPanel(selectedUser = '') {
 function adminPage() {
   return `<section class="admin-page">${adminDashboard(state.adminUser)}</section>`;
 }
+function brandFromReservation(reservation) {
+  const title = String(reservation.offer?.title || '');
+  const aliases = [
+    ['Mercedes-Benz', /^(?:mercedes(?:-benz)?|mercedes benz)\b/i],
+    ['BMW', /^bmw\b/i],
+    ['Audi', /^audi\b/i],
+    ['Volkswagen', /^(?:volkswagen|vw)\b/i],
+    ['MINI', /^mini\b/i],
+    ['Porsche', /^porsche\b/i],
+    ['Volvo', /^volvo\b/i],
+    ['Peugeot', /^peugeot\b/i],
+    ['Hyundai', /^hyundai\b/i],
+    ['Opel', /^opel\b/i],
+    ['Tesla', /^tesla\b/i],
+  ];
+  return aliases.find(([, pattern]) => pattern.test(title))?.[0] || (title.split(/\s+/)[0] || 'Other');
+}
+function groupedBrandStats(profiles) {
+  const counts = new Map();
+  for (const profile of profiles) {
+    for (const reservation of profile.reservations || []) {
+      if (reservation.demo) continue;
+      const brand = brandFromReservation(reservation);
+      counts.set(brand, (counts.get(brand) || 0) + 1);
+    }
+  }
+  const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const leaders = sorted.slice(0, 4).map(([label, y]) => ({ label, y }));
+  const otherCount = sorted.slice(4).reduce((total, [, count]) => total + count, 0);
+  if (otherCount) leaders.push({ label: 'Other brands', y: otherCount });
+  return leaders;
+}
+function groupedAddonStats(profiles) {
+  const counts = new Map();
+  let rentals = 0;
+  for (const profile of profiles) {
+    const selections = new Map((profile.events || [])
+      .filter(event => event.kind === 'addon-selection' && event.tripId)
+      .map(event => [event.tripId, event.selected || []]));
+    for (const reservation of profile.reservations || []) {
+      if (reservation.demo) continue;
+      rentals++;
+      const savedCodes = (reservation.addons || []).map(addon => typeof addon === 'string' ? addon : addon?.code);
+      const codes = savedCodes.length ? savedCodes : selections.get(reservation.tripId) || [];
+      for (const code of new Set(codes)) {
+        if (addonByCode.has(code)) counts.set(code, (counts.get(code) || 0) + 1);
+      }
+    }
+  }
+  const ranked = [...counts.entries()].map(([code, count]) => ({ code, name: addonByCode.get(code).name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  return { rentals, ranked, unselected: addonCatalogue.length - ranked.length };
+}
+function renderAdminBrandChart() {
+  const target = $('#admin-brand-chart');
+  if (!target) return;
+  const points = JSON.parse(target.dataset.points || '[]');
+  if (!points.length) return;
+  const total = points.reduce((sum, point) => sum + point.y, 0);
+  const palette = ['#ff5f00', '#1f5728', '#f3b132', '#5d82b8', '#8064aa'];
+  const circumference = 2 * Math.PI * 78;
+  let offset = 0;
+  const arcs = points.map((point, index) => {
+    const portion = point.y / total;
+    const dash = Math.max(portion * circumference - 4, 0);
+    const rest = circumference - dash;
+    const segment = `<circle class="admin-donut-segment" cx="100" cy="100" r="78" stroke="${palette[index % palette.length]}" stroke-dasharray="${dash} ${rest}" stroke-dashoffset="${-offset}"><title>${escape(point.label)}: ${point.y} rental${point.y === 1 ? '' : 's'} (${Math.round(portion * 100)}%)</title></circle>`;
+    offset += portion * circumference;
+    return segment;
+  }).join('');
+  const legend = points.map((point, index) => `<li><svg class="admin-donut-key" viewBox="0 0 12 12" aria-hidden="true"><rect width="12" height="12" rx="3" fill="${palette[index % palette.length]}"></rect></svg><span>${escape(point.label)}</span><strong>${point.y} <small>${Math.round(point.y / total * 100)}%</small></strong></li>`).join('');
+  target.innerHTML = `<div class="admin-donut-wrap"><svg class="admin-donut" viewBox="0 0 200 200" role="img" aria-label="${total} confirmed rentals by brand"><defs><mask id="admin-donut-sweep" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="200"><circle class="admin-donut-reveal" cx="100" cy="100" r="78" fill="none" stroke="white" stroke-width="30" stroke-dasharray="490 0" transform="rotate(-90 100 100)"></circle></mask></defs><circle class="admin-donut-track" cx="100" cy="100" r="78"></circle><g mask="url(#admin-donut-sweep)" transform="rotate(-90 100 100)">${arcs}</g><text x="100" y="96" class="admin-donut-total">${total}</text><text x="100" y="115" class="admin-donut-label">RENTALS</text></svg><ul class="admin-donut-legend">${legend}</ul></div>`;
+}
 function adminDashboard(selectedUser = '') {
   const accounts = localAccounts();
   const profiles = new Map(loadProfiles().map(profile => [profile.scope, profile.memory]));
@@ -399,7 +473,19 @@ function adminDashboard(selectedUser = '') {
     return `<tr><td>${escape(new Date(reservation.at).toLocaleDateString())}</td><td>${escape(reservation.driver?.name || 'Customer')}</td><td>${escape(choice?.preference?.brand || reservation.offer?.title || 'Not recorded')}</td><td>${ageEvent ? `${ageEvent.yes ? '≥' : '<'}${ageEvent.threshold}` : reservation.driver?.ageAtPickup ? `${reservation.driver.ageAtPickup}` : 'Not confirmed'}</td><td class="admin-addon-summary">${escape(listNames(selectedAddons))}</td><td><span class="admin-unselected" title="${escape(listNames(notSelected))}">${escape(notSelectedSummary)}</span></td><td>${escape(reservation.reference || '—')}</td></tr>`;
   }).join('') || '<tr><td colspan="7">No confirmed trips for this user yet.</td></tr>';
   const detail = selected ? `<section class="admin-detail"><div class="admin-detail-head"><div><p class="eyebrow">USER TRIP HISTORY</p><h3>${escape(account.displayName || selected)}</h3></div><div><span>${escape(account.gender || 'Gender not shared')}</span><span>${ctx.age.min ? `${ctx.age.min}+` : 'Age not confirmed'}</span></div></div><div class="admin-summary"><span>${confirmedTrips.length} confirmed trips</span><span>${ctx.brands.preferred ? `${escape(ctx.brands.preferred)} preferred` : 'No brand above 70%'}</span><span>${ctx.addons.prioritized.length ? `${ctx.addons.prioritized.length} recurring add-ons` : 'No 3-trip add-on yet'}</span></div><div class="admin-table-wrap"><table class="admin-trip-table"><thead><tr><th>Date</th><th>Driver</th><th>Brand / car</th><th>Age</th><th>Selected add-ons</th><th>Not selected</th><th>Reservation</th></tr></thead><tbody>${tripRows}</tbody></table></div></section>` : '';
-  return `<div class="admin-page-head"><div><p class="eyebrow">SOMEWHERE · ADMIN</p><h1>Customer intelligence</h1><p>Local demo data from this browser. Select a user to inspect their recorded trips.</p></div><button class="secondary" data-action="sign-out">Sign out</button></div><div class="admin-table-wrap"><table class="admin-user-table"><thead><tr><th>User</th><th>Gender</th><th>Age range</th><th>Trips</th><th>Brand priority</th></tr></thead><tbody>${userRows}</tbody></table></div>${detail}`;
+  const brandPoints = groupedBrandStats([...profiles.values()]);
+  const totalRentals = brandPoints.reduce((total, point) => total + point.y, 0);
+  const brandChart = `<section class="admin-brand-chart" aria-labelledby="brand-chart-title"><div><p class="eyebrow">FLEET PERFORMANCE</p><h2 id="brand-chart-title">Most rented car brands</h2><p>Confirmed reservations across all local user profiles. The four leading brands are shown separately; all remaining brands are grouped together.</p></div>${brandPoints.length ? `<div id="admin-brand-chart" data-points="${escape(JSON.stringify(brandPoints))}" aria-label="Donut chart of ${totalRentals} confirmed rentals by brand"></div>` : '<div class="admin-chart-empty">The chart will appear after the first confirmed rental.</div>'}</section>`;
+  const addonStats = groupedAddonStats([...profiles.values()]);
+  const highestCount = addonStats.ranked[0]?.count || 0;
+  const barColors = ['#386ec6', '#8655c8', '#3b925f', '#d5942e', '#2c99a8', '#c64c66'];
+  const addonRows = addonStats.ranked.map((addon, index) => {
+    const percent = Math.round(addon.count / addonStats.rentals * 100);
+    const width = (addon.count / highestCount * 100).toFixed(1);
+    return `<li class="admin-addon-row"><span class="admin-addon-name">${escape(addon.name)}</span><svg class="admin-addon-bar" viewBox="0 0 100 12" preserveAspectRatio="none" role="img" aria-label="${escape(addon.name)} selected on ${addon.count} of ${addonStats.rentals} confirmed trips"><rect width="100" height="12" rx="4" fill="#e9ede7"></rect><rect class="admin-addon-fill" width="${width}" height="12" rx="4" fill="${barColors[index % barColors.length]}"></rect></svg><strong>${addon.count} <small>${percent}%</small></strong></li>`;
+  }).join('');
+  const addonChart = `<section class="admin-addon-chart" aria-labelledby="addon-chart-title"><div><p class="eyebrow">EXTRAS PEOPLE CHOOSE</p><h2 id="addon-chart-title">Most popular add-ons</h2><p>Selected on confirmed trips across all local profiles. Percentages are the share of ${addonStats.rentals} rental${addonStats.rentals === 1 ? '' : 's'}; a trip can have several add-ons.</p></div>${addonRows ? `<ol class="admin-addon-bars">${addonRows}</ol>${addonStats.unselected ? `<p class="admin-addon-zero">${addonStats.unselected} other add-on${addonStats.unselected === 1 ? ' has' : 's have'} not been selected yet.</p>` : ''}` : '<div class="admin-chart-empty">No add-ons have been selected on confirmed trips yet.</div>'}</section>`;
+  return `<div class="admin-page-head"><div><p class="eyebrow">SOMEWHERE · ADMIN</p><h1>Customer intelligence</h1><p>Local demo data from this browser. Select a user to inspect their recorded trips.</p></div><button class="secondary" data-action="sign-out">Sign out</button></div><div class="admin-table-wrap"><table class="admin-user-table"><thead><tr><th>User</th><th>Gender</th><th>Age range</th><th>Trips</th><th>Brand priority</th></tr></thead><tbody>${userRows}</tbody></table></div>${detail}<div class="admin-analytics">${brandChart}${addonChart}</div>`;
 }
 
 function requiredTripDetails() {
