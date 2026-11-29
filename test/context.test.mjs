@@ -24,6 +24,21 @@ test('choice signals never establish wealth, family or age', () => {
   assert.equal('wealth' in ctx.preferences, false);
   assert.deepEqual(cleanFacts({ wealthy: true, family: true, age: 25, childSeat: false }), { childSeat: false });
 });
+test('three consecutive add-on choices become a future priority and a 70% brand share wins ranking', () => {
+  const events = [
+    { kind: 'addon-selection', tripId: '1', at: '2026-11-01', selected: ['NG', 'AD'], notSelected: ['SC'] },
+    { kind: 'addon-selection', tripId: '2', at: '2026-11-02', selected: ['NG'], notSelected: ['AD', 'SC'] },
+    { kind: 'addon-selection', tripId: '3', at: '2026-11-03', selected: ['NG', 'SC'], notSelected: ['AD'] },
+    { kind: 'choice', preference: { brand: 'BMW' } },
+    { kind: 'choice', preference: { brand: 'BMW' } },
+    { kind: 'choice', preference: { brand: 'BMW' } },
+    { kind: 'choice', preference: { brand: 'Audi' } },
+  ];
+  const ctx = memoryFrom(events);
+  assert.deepEqual(ctx.addons.prioritized, ['NG']);
+  assert.equal(ctx.brands.preferred, 'BMW');
+  assert.equal(ctx.brands.counts.BMW, 3);
+});
 test('age confirmations intersect; impossible answers fail; upper bounds expire at a birthday boundary', () => {
   const under25 = confirmAge({ min: 0, max: 99 }, 25, false);
   assert.deepEqual(confirmAge(under25, 23, true), { min: 23, max: 24 });
@@ -85,6 +100,10 @@ test('prompts extract seating counts and booking preferences from ordinary wordi
   assert.deepEqual(extractLocal('Room for six and a booster seat.'), { passengers: 6, childSeat: true, seatType: 'booster' });
   assert.deepEqual(extractLocal('Manual minivan with unlimited mileage and smart protection.'), { manual: true, automatic: false, vehicleCategory: 'minivan', mileage: 'unlimited', protection: 'smart' });
   assert.deepEqual(extractLocal('Remove the child seat. We won’t need a second driver. No snow chains.'), { childSeat: false, additionalDriver: false, snowChains: false });
+});
+test('family and weather context automatically select the relevant add-ons', () => {
+  assert.deepEqual(extractLocal('We have a baby with us.'), { childSeat: true, seatType: 'baby' });
+  assert.deepEqual(extractLocal('It will be snowing during our mountain trip.'), { snowChains: true });
 });
 test('named add-on prompts update one option while keeping the others', () => {
   const additions = extractLocal('Activate GPS and add roadside assistance.');

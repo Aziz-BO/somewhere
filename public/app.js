@@ -1,5 +1,5 @@
 import { cleanFacts, preferenceFacts, memoryFrom, replaceEntry, choiceSignal, threeMatches, mismatches, extractLocal, swapCandidate, respondSwap, intakePrompt, missingTripFields, withReturnStation, SAME_STATION, PROTECTION_NAMES, matchesNamedExtra, offerMatchesMake, confirmAge } from './context.js';
-import { loadMemory, saveMemory, mediaStore } from './storage.js';
+import { loadMemory, saveMemory, mediaStore, loadProfiles } from './storage.js';
 import { currentUser, signIn, signOut } from './auth.js';
 
 const $ = s => document.querySelector(s);
@@ -51,6 +51,10 @@ const newId = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
 const current = () => state.offers[state.index];
 const context = () => memoryFrom(memory.events);
+const savedProfileAge = () => {
+  const age = Number(memory.profile?.fixedAge);
+  return Number.isInteger(age) && age >= 18 && age <= 99 ? age : null;
+};
 const money = value => value?.display_amount ? new Intl.NumberFormat('en-DE', { style: 'currency', currency: value.display_amount.currency_code || 'EUR' }).format(Number(value.display_amount.value)) : escape(value || 'Included');
 const imageFor = o => o?.vehicle_images_v2?.[0]?.images?.[0]?.medium_url?.startsWith('https://www.sixt.com/') ? o.vehicle_images_v2[0].images[0].medium_url : photo;
 const list = (data, ...keys) => keys.map(k => data?.[k]).find(Array.isArray) || [];
@@ -74,8 +78,9 @@ function addEvent(entry) {
 }
 function resetTrip() {
   state.searchRetryable = false; state.requiredTripFields = []; state.requiredTripStep = 0; state.lastSubmittedPrompt = '';
-  state.tripId = newId(); state.preferenceEdits = {}; state.trip = { ...defaults }; state.addonCodes = []; state.addonTouched = false;
-  updateTrip(context().facts); state.preferenceEdits = {};
+  state.tripId = newId(); state.firstVerifiedAge = null; state.preferenceEdits = {}; state.trip = { ...defaults, ...(savedProfileAge() ? { driverAge: savedProfileAge() } : {}) }; state.addonCodes = []; state.addonTouched = false;
+  const saved = context();
+  updateTrip({ ...saved.facts, ...(saved.brands.preferred ? { vehicleMake: saved.brands.preferred } : {}) }); state.preferenceEdits = {};
 }
 function notePreferenceEdits(recognized, previous) {
   const edits = preferenceFacts(recognized);
@@ -92,6 +97,12 @@ function recordValidatedPreferences() {
   if (!Object.keys(facts).length) return;
   const existing = memory.events.find(event => event.kind === 'validated-preference' && event.tripId === state.tripId);
   addEvent({ id: existing?.id || newId(), at: existing?.at || now(), kind: 'validated-preference', tripId: state.tripId, facts });
+}
+function recordAddonDecision() {
+  const selected = [...new Set(state.addonCodes)].filter(code => addonByCode.has(code));
+  const notSelected = addonCatalogue.map(addon => addon.code).filter(code => !selected.includes(code));
+  const existing = memory.events.find(event => event.kind === 'addon-selection' && event.tripId === state.tripId);
+  addEvent({ id: existing?.id || newId(), at: existing?.at || now(), kind: 'addon-selection', tripId: state.tripId, selected, notSelected });
 }
 function updateTrip(facts = {}) {
   const recognized = cleanFacts(facts);
@@ -163,13 +174,15 @@ async function busy(message, fn) {
 }
 function show(screen) { state.screen = screen; render(); }
 function render() {
+  if (state.user?.username === 'admin') state.screen = 'admin';
   document.body.classList.toggle('home-screen', state.screen === 'home');
+  document.body.classList.toggle('admin-screen', state.screen === 'admin');
   const backdrop = $('.home-backdrop iframe');
   if (state.screen === 'home' && !backdrop.hasAttribute('src')) backdrop.src = backdrop.dataset.src;
   if (state.screen !== 'home' && backdrop.hasAttribute('src')) backdrop.removeAttribute('src');
-  app.innerHTML = ({ home, cars, checkout })[state.screen]();
+  app.innerHTML = ({ home, cars, checkout, admin: adminPage })[state.screen]();
   renderAccount();
-  $('#open-hub').hidden = false;
+  $('#open-hub').hidden = state.screen === 'admin';
   $('#open-hub').setAttribute('aria-label', memory.swaps.some(s => s.status === 'pending') ? 'Add to your trip. New swap notification.' : 'Add to your trip and open history');
   $('#open-hub').classList.toggle('has-notice', memory.swaps.some(s => s.status === 'pending'));
   bindSwipe();
@@ -207,7 +220,7 @@ function defaultAddonsFromTrip() {
     const match = addonCatalogue.find(addon => matchesNamedExtra(name, addon.name));
     if (match) codes.push(match.code);
   }
-  return [...new Set(codes)];
+  return [...new Set([...context().addons.prioritized, ...codes])];
 }
 function selectedAddonChips() {
   const selected = state.addonCodes.map(code => addonByCode.get(code)).filter(Boolean);
@@ -220,7 +233,7 @@ function cars() {
   const o = current();
   const make = state.trip.vehicleMake;
   const label = o && make && !offerMatchesMake(o, make) ? 'Alternative to ' + make : state.index === 0 ? 'Best match' : '';
-  return `<section class="stage ${o && !state.detail ? 'stage-with-addons' : ''}"><div class="stage-heading"><button class="quiet" data-action="home" aria-label="Back to opening prompt">←</button><div>${step(2)}<p class="micro">${tripLine()}</p></div><span class="counter">${state.offers.length ? `${state.index + 1} / ${state.offers.length}` : '0 matches'}</span></div>${state.requoteNote ? `<div class="notice">${escape(state.requoteNote)}</div>` : ''}<article class="ride" aria-label="Car choices">${state.detail ? details() : o ? `<div class="ride-visual addon-drop-target" id="swipe-area" tabindex="0" aria-label="${escape(o.title)}. Swipe left or right, or use the arrow buttons.">${label ? `<div class="ride-label">${escape(label)}</div>` : ''}<span class="age-badge" aria-label="Minimum driver age ${minimumAge(o)}">${minimumAge(o)}<small>+</small></span><div class="car-orbit"></div><img src="${escape(imageFor(o))}" alt="${escape(o.title)}"><div class="swipe-controls"><button class="round" data-action="prev-car" aria-label="Previous car" ${state.index === 0 ? 'disabled' : ''}>←</button><div class="dots">${state.offers.map((_, i) => `<button data-car="${i}" aria-label="Show car ${i + 1}" aria-current="${i === state.index ? 'true' : 'false'}"></button>`).join('')}</div><button class="round" data-action="next-car" aria-label="Next car" ${state.index === state.offers.length - 1 ? 'disabled' : ''}>→</button></div></div>${selectedAddonChips()}<div class="ride-title"><h1>${escape(o.title)}</h1><p class="micro">Or similar · ${o.passengers_count} seats${state.trip.bags > 0 ? ` · ${o.bags_count} ${o.bags_count === 1 ? 'bag' : 'bags'}` : ''} · ${escape(o.transmission_display || o.transmission_type)}</p></div>` : `<div class="empty"><span class="large-symbol">↗</span><h1>A small change<br>of plans.</h1><p>SIXT returned no cars that match your trip at age ${quoteAge()}.</p><button class="secondary" data-detail="trip">Adjust the trip</button>${state.checkingReservation ? '<button class="quiet" data-action="swap-fallback">Explore a swap demo</button>' : ''}</div>`}<div class="ride-bottom">${o ? `<div class="price-line"><div><strong>${money(o.price_per_day)}</strong><span> / day</span></div><p>${money(o.price_total)} trip total<br><small>Before optional extras</small></p></div>` : ''}<button class="detail-toggle" data-action="toggle-details" aria-expanded="${Boolean(state.detail)}">${state.detail ? 'Back to car ⌃' : 'Details & preferences ⌄'}</button><button class="primary orange" data-action="choose" ${!o ? 'disabled' : ''}>${state.checkingReservation ? 'Review replacement proposal' : 'Choose this car'} <span>→</span></button></div></article>${o && !state.detail ? addonPicker() : ''}<div class="stage-note">Confirm the driver’s age after choosing a car.</div></section>`;
+  return `<section class="stage ${o && !state.detail ? 'stage-with-addons' : ''}"><div class="stage-heading"><button class="quiet" data-action="home" aria-label="Back to opening prompt">←</button><div>${step(2)}<p class="micro">${tripLine()}</p></div><span class="counter">${state.offers.length ? `${state.index + 1} / ${state.offers.length}` : '0 matches'}</span></div>${state.requoteNote ? `<div class="notice">${escape(state.requoteNote)}</div>` : ''}<article class="ride" aria-label="Car choices">${state.detail ? details() : o ? `<div class="ride-visual addon-drop-target" id="swipe-area" tabindex="0" aria-label="${escape(o.title)}. Swipe left or right, or use the arrow buttons.">${label ? `<div class="ride-label">${escape(label)}</div>` : ''}<span class="age-badge" aria-label="Minimum driver age ${minimumAge(o)}"><span>Age<br>allowed</span><strong>${minimumAge(o)}<em>+</em></strong></span><div class="car-orbit"></div><img src="${escape(imageFor(o))}" alt="${escape(o.title)}"><div class="swipe-controls"><button class="round" data-action="prev-car" aria-label="Previous car" ${state.index === 0 ? 'disabled' : ''}>←</button><div class="dots">${state.offers.map((_, i) => `<button data-car="${i}" aria-label="Show car ${i + 1}" aria-current="${i === state.index ? 'true' : 'false'}"></button>`).join('')}</div><button class="round" data-action="next-car" aria-label="Next car" ${state.index === state.offers.length - 1 ? 'disabled' : ''}>→</button></div></div>${selectedAddonChips()}<div class="ride-title"><h1>${escape(o.title)}</h1><p class="micro">Or similar · ${o.passengers_count} seats${state.trip.bags > 0 ? ` · ${o.bags_count} ${o.bags_count === 1 ? 'bag' : 'bags'}` : ''} · ${escape(o.transmission_display || o.transmission_type)}</p></div>` : `<div class="empty"><span class="large-symbol">↗</span><h1>A small change<br>of plans.</h1><p>SIXT returned no cars that match your trip at age ${quoteAge()}.</p><button class="secondary" data-detail="trip">Adjust the trip</button>${state.checkingReservation ? '<button class="quiet" data-action="swap-fallback">Explore a swap demo</button>' : ''}</div>`}<div class="ride-bottom">${o ? `<div class="price-line"><div><strong>${money(o.price_per_day)}</strong><span> / day</span></div><p>${money(o.price_total)} trip total<br><small>Before optional extras</small></p></div>` : ''}<button class="detail-toggle" data-action="toggle-details" aria-expanded="${Boolean(state.detail)}">${state.detail ? 'Back to car ⌃' : 'Details & preferences ⌄'}</button><button class="primary orange" data-action="choose" ${!o ? 'disabled' : ''}>${state.checkingReservation ? 'Review replacement proposal' : 'Choose this car'} <span>→</span></button></div></article>${o && !state.detail ? addonPicker() : ''}<div class="stage-note">Confirm the driver’s age after choosing a car.</div></section>`;
 }
 function details() {
   const tab = state.detail;
@@ -233,7 +246,7 @@ function tripDetails() {
 }
 function needsDetails() {
   const t = state.trip;
-  return `<form id="needs-form"><div class="grid">${field('Seats needed', 'passengers', t.passengers, 'number', 'required min="1" max="9"')}${field('Bags', 'bags', t.bags, 'number', 'required min="0" max="20"')}<label class="field">Transmission<select name="transmission"><option value="">Any</option><option value="automatic" ${t.automatic ? 'selected' : ''}>Automatic</option><option value="manual" ${t.manual ? 'selected' : ''}>Manual</option></select></label><label class="field">Vehicle type<select name="vehicleCategory"><option value="">Any</option>${[['suv', 'SUV'], ['minivan', 'Minivan'], ['estate', 'Estate'], ['convertible', 'Convertible'], ['hatchback', 'Hatchback']].map(([key, title]) => `<option value="${key}" ${t.vehicleCategory === key ? 'selected' : ''}>${title}</option>`).join('')}</select></label>${field('Make', 'vehicleMake', t.vehicleMake, 'text', 'maxlength="40" placeholder="Any make"')}</div><div class="toggle-grid">${['electric', ...Object.keys(extraKeys)].map(key => `<label class="toggle"><input name="${key}" type="checkbox" ${t[key] ? 'checked' : ''}><span class="toggle-mark" aria-hidden="true"></span><span>${labels[key]}</span></label>`).join('')}</div><p class="micro">× = not requested. Extras may cost more.</p><button class="secondary full">Update my matches</button></form>`;
+  return `<form id="needs-form"><div class="grid">${field('Seats needed', 'passengers', t.passengers, 'number', 'required min="1" max="9"')}${field('Bags', 'bags', t.bags, 'number', 'required min="0" max="20"')}<label class="field">Transmission<select name="transmission"><option value="">Any</option><option value="automatic" ${t.automatic ? 'selected' : ''}>Automatic</option><option value="manual" ${t.manual ? 'selected' : ''}>Manual</option></select></label><label class="field">Vehicle type<select name="vehicleCategory"><option value="">Any</option>${[['suv', 'SUV'], ['minivan', 'Minivan'], ['estate', 'Estate'], ['convertible', 'Convertible'], ['hatchback', 'Hatchback']].map(([key, title]) => `<option value="${key}" ${t.vehicleCategory === key ? 'selected' : ''}>${title}</option>`).join('')}</select></label>${field('Make', 'vehicleMake', t.vehicleMake, 'text', 'maxlength="40" placeholder="Any make"')}</div><p class="micro">Add-ons are managed beside the car, so every option is applied consistently to all three choices.</p><button class="secondary full">Update my matches</button></form>`;
 }
 function rentalDetails() {
   if (!state.options || state.options.offerId !== current()?.offer_id) return `<div class="empty"><h2>Just the essentials.</h2><p>Review mileage, protection and extras for this car. Only add what you need.</p><button class="secondary" data-action="load-options" ${!current() ? 'disabled' : ''}>See this car’s rental options</button></div>`;
@@ -249,7 +262,8 @@ function checkout() {
 }
 function driverForm() {
   const d = state.driver;
-  return `<form id="driver-form" class="compact-form"><div class="row"><p class="micro">Use fictional details in this test.</p><button type="button" class="link-button" data-action="demo-driver">Fill demo driver</button></div><div class="grid">${state.driverPage === 0 ? `${field('First name', 'first_name', d.first_name || '', 'text', 'required autocomplete="given-name"')}${field('Last name', 'last_name', d.last_name || '', 'text', 'required autocomplete="family-name"')}${field('Email', 'email', d.email || '', 'email', 'required autocomplete="email"')}${field('Phone (+ country code)', 'phone_number', d.phone_number || '', 'tel', 'required autocomplete="tel"')}${field('Date of birth', 'date_of_birth', d.date_of_birth || '', 'date', 'required autocomplete="bday"')}` : `${field('Street and number', 'street', d.street || '', 'text', 'autocomplete="street-address"')}${field('City', 'city', d.city || '', 'text', 'autocomplete="address-level2"')}${field('Postal code', 'zip_code', d.zip_code || '', 'text', 'autocomplete="postal-code"')}${field('Country code', 'country_code', d.country_code || 'DE', 'text', 'required maxlength="2"')}${field('Tax ID, if required', 'tax_id', d.tax_id || '')}`}</div><p class="micro">${state.driverPage === 0 ? 'SIXT needs driver details to reserve. Your birth date verifies the age used in the final quote.' : 'Driver and address details are sent to SIXT and stay out of your saved context.'}</p><div class="row">${state.driverPage ? '<button type="button" class="quiet" data-action="driver-back">← Driver</button>' : ''}<button class="primary full">${state.driverPage === 0 ? 'Continue' : 'Get final price'} →</button></div></form>`;
+  const fixedAge = savedProfileAge();
+  return `<form id="driver-form" class="compact-form"><div class="row"><p class="micro">Use fictional details in this test.</p><button type="button" class="link-button" data-action="demo-driver">Fill demo driver</button></div><div class="grid">${state.driverPage === 0 ? `${field('First name', 'first_name', d.first_name || '', 'text', 'required autocomplete="given-name"')}${field('Last name', 'last_name', d.last_name || '', 'text', 'required autocomplete="family-name"')}${field('Email', 'email', d.email || '', 'email', 'required autocomplete="email"')}${field('Phone (+ country code)', 'phone_number', d.phone_number || '', 'tel', 'required autocomplete="tel"')}${field(fixedAge ? `Date of birth · saved age ${fixedAge}` : 'Date of birth', 'date_of_birth', d.date_of_birth || '', 'date', 'required autocomplete="bday"')}` : `${field('Street and number', 'street', d.street || '', 'text', 'autocomplete="street-address"')}${field('City', 'city', d.city || '', 'text', 'autocomplete="address-level2"')}${field('Postal code', 'zip_code', d.zip_code || '', 'text', 'autocomplete="postal-code"')}${field('Country code', 'country_code', d.country_code || 'DE', 'text', 'required maxlength="2"')}${field('Tax ID, if required', 'tax_id', d.tax_id || '')}`}</div><p class="micro">${state.driverPage === 0 ? fixedAge ? 'This profile quotes at the saved age. Change it from Profile settings only if the driver changed.' : 'SIXT needs driver details to reserve. Your birth date verifies the age used in the final quote.' : 'Driver and address details are sent to SIXT and stay out of your saved context.'}</p><div class="row">${state.driverPage ? '<button type="button" class="quiet" data-action="driver-back">← Driver</button>' : ''}<button class="primary full">${state.driverPage === 0 ? 'Continue' : 'Get final price'} →</button></div></form>`;
 }
 function termText(text = '') {
   return escape(text).replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
@@ -331,11 +345,60 @@ function modal(title, body, buttons = '<button class="primary full" data-action=
   $('#modal').showModal();
 }
 function openAccount() {
+  if (state.user?.username === 'admin') { openAdminPanel(); return; }
   if (state.user) {
-    modal('Your local profile', `<p>Signed in as <strong>${escape(state.user.displayName)}</strong>.</p><p class="micro">Signing in is optional. You can use every rental feature as a guest.</p>`, '<button class="secondary" data-action="close-modal">Keep signed in</button><button class="primary" data-action="sign-out">Sign out</button>');
+    const age = savedProfileAge();
+    modal('Your local profile', `<p>Signed in as <strong>${escape(state.user.displayName)}</strong>.</p><p class="micro">Saved driver age: <strong>${age || 'Collected with your first completed trip'}</strong>. This is used for future quotes.</p>`, '<button class="secondary" data-action="open-settings">Settings</button><button class="secondary" data-action="close-modal">Keep signed in</button><button class="primary" data-action="sign-out">Sign out</button>');
     return;
   }
-  modal('Sign in when you want to.', `<p class="micro">New usernames create a profile on this browser. No email or verification is required, and you can keep using Somewhere as a guest.</p><form id="sign-in-form" class="compact-form"><label class="field">Username<input name="username" required maxlength="40" autocomplete="username"></label><label class="field">Password<input name="password" type="password" required maxlength="200" autocomplete="current-password"></label><button class="primary full">Continue →</button></form>`, '');
+  modal('Sign in when you want to.', `<p class="micro">New usernames create a profile on this browser. No email or verification is required, and you can keep using Somewhere as a guest.</p><form id="sign-in-form" class="compact-form"><label class="field">Username<input name="username" required maxlength="40" autocomplete="username"></label><label class="field">Password<input name="password" type="password" required maxlength="200" autocomplete="current-password"></label><label class="field">Gender <small>(optional, only for a new profile)</small><select name="gender"><option value="">Prefer not to share</option><option value="female">Female</option><option value="male">Male</option><option value="nonbinary">Non-binary</option><option value="prefer-not-to-say">Prefer not to say</option></select></label><button class="primary full">Continue →</button></form>`, '');
+}
+function openSettings() {
+  const age = savedProfileAge();
+  modal('Profile settings', `<p class="micro">Your saved age is used to quote future trips. Change it here only when the profile’s driver changes.</p><form id="profile-settings-form" class="compact-form">${field('Driver age at pickup', 'fixedAge', age ?? '', 'number', 'required min="18" max="99"')}<button class="primary full">Save age →</button></form>`, '');
+}
+
+function localAccounts() {
+  try { return JSON.parse(localStorage.getItem('somewhere.accounts.v1')) || {}; } catch { return {}; }
+}
+function listNames(codes) { return (codes || []).map(code => addonByCode.get(code)?.name || code).join(', ') || 'None'; }
+function openAdminPanel(selectedUser = '') {
+  state.adminUser = selectedUser;
+  state.screen = 'admin';
+  if ($('#modal').open) $('#modal').close();
+  render();
+}
+function adminPage() {
+  return `<section class="admin-page">${adminDashboard(state.adminUser)}</section>`;
+}
+function adminDashboard(selectedUser = '') {
+  const accounts = localAccounts();
+  const profiles = new Map(loadProfiles().map(profile => [profile.scope, profile.memory]));
+  const users = [...new Set([...Object.keys(accounts), ...profiles.keys()])].filter(user => !['admin', 'guest'].includes(user));
+  const selected = users.includes(selectedUser) ? selectedUser : users[0];
+  const userRows = users.map(username => {
+    const account = accounts[username] || {}, profile = profiles.get(username) || { events: [], reservations: [] };
+    const ctx = memoryFrom(profile.events || []);
+    const age = ctx.age.min ? `${ctx.age.min}+${ctx.age.max < 99 ? ` · under ${ctx.age.max + 1}` : ''}` : 'Not confirmed';
+    const trips = (profile.reservations || []).filter(reservation => !reservation.demo).length;
+    return `<tr class="${username === selected ? 'is-selected' : ''}"><td><button class="admin-user-link" data-admin-user="${escape(username)}">${escape(account.displayName || username)}</button></td><td>${escape(account.gender || 'Not shared')}</td><td>${escape(age)}</td><td>${trips}</td><td>${escape(ctx.brands.preferred || '—')}</td></tr>`;
+  }).join('') || '<tr><td colspan="5">No local user profiles yet.</td></tr>';
+  const account = accounts[selected] || {}, profile = profiles.get(selected) || { events: [], reservations: [] }, ctx = memoryFrom(profile.events || []);
+  const choices = (profile.events || []).filter(event => event.kind === 'choice').slice().reverse();
+  const addonTrips = (profile.events || []).filter(event => event.kind === 'addon-selection').slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const ageEvents = (profile.events || []).filter(event => event.kind === 'age').slice().reverse();
+  const confirmedTrips = (profile.reservations || []).filter(reservation => !reservation.demo).slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const tripRows = confirmedTrips.map((reservation, index) => {
+    const addonTrip = addonTrips.find(event => event.tripId === reservation.tripId) || addonTrips[index];
+    const choice = choices.find(event => event.tripId === reservation.tripId) || choices[index];
+    const ageEvent = ageEvents.find(event => event.tripId === reservation.tripId);
+    const selectedAddons = addonTrip?.selected || reservation.addons?.map(addon => addon.code) || [];
+    const notSelected = addonTrip?.notSelected || [];
+    const notSelectedSummary = notSelected.length ? `${notSelected.length} add-ons` : 'All selected';
+    return `<tr><td>${escape(new Date(reservation.at).toLocaleDateString())}</td><td>${escape(reservation.driver?.name || 'Customer')}</td><td>${escape(choice?.preference?.brand || reservation.offer?.title || 'Not recorded')}</td><td>${ageEvent ? `${ageEvent.yes ? '≥' : '<'}${ageEvent.threshold}` : reservation.driver?.ageAtPickup ? `${reservation.driver.ageAtPickup}` : 'Not confirmed'}</td><td class="admin-addon-summary">${escape(listNames(selectedAddons))}</td><td><span class="admin-unselected" title="${escape(listNames(notSelected))}">${escape(notSelectedSummary)}</span></td><td>${escape(reservation.reference || '—')}</td></tr>`;
+  }).join('') || '<tr><td colspan="7">No confirmed trips for this user yet.</td></tr>';
+  const detail = selected ? `<section class="admin-detail"><div class="admin-detail-head"><div><p class="eyebrow">USER TRIP HISTORY</p><h3>${escape(account.displayName || selected)}</h3></div><div><span>${escape(account.gender || 'Gender not shared')}</span><span>${ctx.age.min ? `${ctx.age.min}+` : 'Age not confirmed'}</span></div></div><div class="admin-summary"><span>${confirmedTrips.length} confirmed trips</span><span>${ctx.brands.preferred ? `${escape(ctx.brands.preferred)} preferred` : 'No brand above 70%'}</span><span>${ctx.addons.prioritized.length ? `${ctx.addons.prioritized.length} recurring add-ons` : 'No 3-trip add-on yet'}</span></div><div class="admin-table-wrap"><table class="admin-trip-table"><thead><tr><th>Date</th><th>Driver</th><th>Brand / car</th><th>Age</th><th>Selected add-ons</th><th>Not selected</th><th>Reservation</th></tr></thead><tbody>${tripRows}</tbody></table></div></section>` : '';
+  return `<div class="admin-page-head"><div><p class="eyebrow">SOMEWHERE · ADMIN</p><h1>Customer intelligence</h1><p>Local demo data from this browser. Select a user to inspect their recorded trips.</p></div><button class="secondary" data-action="sign-out">Sign out</button></div><div class="admin-table-wrap"><table class="admin-user-table"><thead><tr><th>User</th><th>Gender</th><th>Age range</th><th>Trips</th><th>Brand priority</th></tr></thead><tbody>${userRows}</tbody></table></div>${detail}`;
 }
 
 function requiredTripDetails() {
@@ -620,23 +683,29 @@ async function chooseCar() {
       throw new Error('Unavailable on this offer: ' + state.options.unavailable.join(', ') + '. Update your preferences or try another car.');
     }
     await api('extras', { codes: state.options.codes });
-    recordValidatedPreferences();
     state.selected = current();
-    addEvent({ kind: 'choice', preference: choiceSignal(current()) });
+    addEvent({ kind: 'choice', tripId: state.tripId, preference: choiceSignal(current()) });
     state.summary = null; state.checkoutTab = 'driver'; state.driverPage = 0; show('checkout');
   });
 }
 function openAgeConfirmation(offer) {
   const threshold = minimumAge(offer);
   state.ageOfferId = offer.offer_id;
-  modal(`One quick confirmation: ${threshold}+`, `<p><strong>${escape(offer.title)}</strong> is available for drivers aged ${threshold} and over.</p><p>Will the driver be ${threshold} or older at pickup?</p><form id="age-confirm-form" class="compact-form"><input type="hidden" name="threshold" value="${threshold}"><div class="modal-actions"><button class="secondary" name="answer" value="no">No, under ${threshold}</button><button class="primary orange" name="answer" value="yes">Yes, ${threshold}+</button></div></form><p class="micro">We save only this age range in this browser profile. SIXT verifies the exact age from the driver’s date of birth before reservation.</p>`, '');
+  state.selectedAgeOfferTitle = offer.title;
+  modal(`One quick confirmation: ${threshold}+`, `<p><strong>${escape(offer.title)}</strong> is available for drivers aged ${threshold} and over.</p><p>Will the driver be ${threshold} or older at pickup?</p><div class="modal-actions"><button type="button" class="secondary" data-age-answer="no" data-age-threshold="${threshold}">No, under ${threshold}</button><button type="button" class="primary orange" data-age-answer="yes" data-age-threshold="${threshold}">Yes, ${threshold}+</button></div><p class="micro">We save only this age range in this browser profile. SIXT verifies the exact age from the driver’s date of birth before reservation.</p>`, '');
 }
 async function submitAgeConfirmation(answer, threshold) {
   const offerId = state.ageOfferId;
   const yes = answer === 'yes';
   if (!['yes', 'no'].includes(answer)) throw new Error('Please confirm the driver’s age range.');
-  confirmAge(context().age, threshold, yes);
-  addEvent({ kind: 'age', threshold, yes });
+  // A newer explicit answer wins over an inconsistent old one. This avoids
+  // trapping the customer in a modal after an earlier accidental response.
+  try { confirmAge(context().age, threshold, yes); }
+  catch {
+    memory.events = memory.events.filter(event => event.kind !== 'age');
+    persist();
+  }
+  addEvent({ kind: 'age', tripId: state.tripId, threshold, yes });
   state.confirmedAgeOfferId = yes ? offerId : '';
   $('#modal').close();
   if (state.availability !== availabilityKey()) {
@@ -645,9 +714,11 @@ async function submitAgeConfirmation(answer, threshold) {
       : `Showing offers that also suit a driver under ${threshold}.`;
     await busy('Checking offers for the driver', search);
     if (!yes) { toast(`That car needs ${threshold}+. Choose a car that matches the driver’s age range.`); return; }
-    const index = state.offers.findIndex(offer => offer.offer_id === offerId);
+    let index = state.offers.findIndex(offer => offer.offer_id === offerId);
+    if (index < 0) index = state.offers.findIndex(offer => offer.title === state.selectedAgeOfferTitle);
     if (index < 0) { toast('That car is not available for this age range. Choose one of these matches.'); return; }
     state.index = index;
+    state.confirmedAgeOfferId = state.offers[index].offer_id;
   }
   if (!yes) { toast(`That car needs ${threshold}+. Choose a car that matches the driver’s age range.`); return; }
   await chooseCar();
@@ -704,7 +775,7 @@ async function applyOptions() {
   // change, or a preference that was already stated for this rental.
   if (state.preferenceEdits.mileage === undefined && String(o.plan) === String(o.initialPlan)) delete facts.mileage;
   if (state.preferenceEdits.protection === undefined && String(o.packageId) === String(o.initialPackageId)) delete facts.protection;
-  addEvent({ kind: 'manual', facts }); updateTrip(facts); recordValidatedPreferences(); o.preferences = rentalKey();
+  addEvent({ kind: 'manual', facts }); updateTrip(facts); o.preferences = rentalKey();
   state.summary = null; render(); toast('Rental options saved. The final price will include these choices.');
 }
 async function submitDriver(form) {
@@ -713,8 +784,17 @@ async function submitDriver(form) {
   await busy('Checking the final price', async () => {
     const result = await api('driver', state.driver);
     if (result.requoteAge !== undefined) {
+      const fixedAge = savedProfileAge();
+      if (fixedAge && fixedAge !== result.requoteAge) {
+        throw new Error(`The entered birth date gives age ${result.requoteAge}, but this profile uses age ${fixedAge}. Change the saved age in Settings if the driver changed.`);
+      }
+      // Hold the first verified age until the customer actually confirms this
+      // rental; abandoned drafts must not become profile context.
+      if (!fixedAge) {
+        state.firstVerifiedAge = result.requoteAge;
+      }
       updateTrip({ driverAge: result.requoteAge });
-      state.requoteNote = `Your birth date gives age ${result.requoteAge} at pickup. These are fresh quotes for that exact age; please choose again.`;
+      state.requoteNote = `We verified age ${result.requoteAge} for this trip. These are fresh quotes for that exact age; choose your car once more to continue.`;
       await search(); return;
     }
     const missing = result.summary?.missing_driver_fields || result.driver?.missing_driver_fields || [];
@@ -728,8 +808,23 @@ async function confirmReservation() {
     const result = await api('confirm', { confirmed: true, price: state.summary.total_price, consents: state.consent });
     state.confirmation = result;
     const reference = result.reservation_id || result.reservation_number || result.confirmation_number;
-    if (!memory.reservations.some(b => b.reference === reference)) memory.reservations.unshift({ id: newId(), reference, customer: 'you', offer: state.selected, trip: { ...state.trip }, price: state.summary.total_price, at: now(), demo: false });
+    // Only a completed reservation becomes durable customer context. This
+    // keeps abandoned car choices from affecting future recommendations.
+    recordValidatedPreferences();
+    recordAddonDecision();
+    if (!savedProfileAge() && state.firstVerifiedAge) {
+      memory.profile = { ...memory.profile, fixedAge: state.firstVerifiedAge, fixedAt: now() };
+    }
+    const addons = state.addonCodes.map(code => addonByCode.get(code)).filter(Boolean).map(addon => ({ code: addon.code, name: addon.name }));
+    const driverName = [state.driver.first_name, state.driver.last_name].filter(Boolean).join(' ');
+    if (!memory.reservations.some(b => b.reference === reference)) memory.reservations.unshift({
+      id: newId(), tripId: state.tripId, reference, customer: 'you', offer: state.selected,
+      trip: { ...state.trip }, addons, price: state.summary.total_price, at: now(), demo: false,
+      driver: { name: driverName || 'Customer', ageAtPickup: state.trip.driverAge || null },
+    });
+    state.bookingPage = 0;
     persist(); render();
+    modal('Reservation confirmed', `<p><strong>${escape(state.selected.title)}</strong> is saved in your trips.</p><p class="micro">Your confirmed add-ons, car choice and age range now improve future matches for this profile.</p>`, '<button class="secondary" data-action="close-modal">Stay here</button><button class="primary" data-action="view-confirmed-trip">View my trip →</button>');
   });
 }
 
@@ -820,8 +915,10 @@ async function recordVoice(target = 'hub') {
 const actions = {
   home: () => { state.checkingReservation = null; state.requoteNote = ''; show('home'); },
   account: openAccount,
+  'open-settings': openSettings,
   'sign-out': () => { signOut(); window.location.reload(); },
   'open-hub': () => openHub(), 'open-bookings': () => openHub('bookings'), 'close-hub': closeHub,
+  'view-confirmed-trip': () => { $('#modal').close(); openHub('bookings'); },
   'close-modal': () => $('#modal').close(),
   'prev-car': () => switchCar(state.index - 1), 'next-car': () => switchCar(state.index + 1),
   'trip-step-back': () => { state.requiredTripStep = Math.max(0, state.requiredTripStep - 1); show('home'); },
@@ -883,6 +980,11 @@ document.addEventListener('click', async event => {
       if (form) { form.requestSubmit(); return; }
     }
     if (d.action && actions[d.action]) await actions[d.action]();
+    else if (d.ageAnswer) {
+      event.preventDefault();
+      await submitAgeConfirmation(d.ageAnswer, Number(d.ageThreshold));
+    }
+    else if (d.adminUser && state.user?.username === 'admin') openAdminPanel(d.adminUser);
     else if (d.addonAdd) setStageAddon(d.addonAdd, true);
     else if (d.addonRemove) setStageAddon(d.addonRemove, false);
     else if (d.preset) { state.text = d.preset; render(); $('#intent').focus(); }
@@ -1028,8 +1130,18 @@ document.addEventListener('submit', async event => {
   const data = Object.fromEntries(new FormData(form));
   try {
     if (form.id === 'sign-in-form') {
-      await signIn(data.username, data.password);
+      await signIn(data.username, data.password, data.gender);
       window.location.reload();
+    }
+    else if (form.id === 'profile-settings-form') {
+      const age = Number(data.fixedAge);
+      if (!Number.isInteger(age) || age < 18 || age > 99) throw new Error('Enter a driver age between 18 and 99.');
+      memory.profile = { ...memory.profile, fixedAge: age, fixedAt: now() };
+      persist();
+      updateTrip({ driverAge: age });
+      state.offers = []; state.availability = null; state.options = null; state.summary = null;
+      $('#modal').close(); show('home');
+      toast(`Saved age ${age}. Your next quote will use it from the start.`);
     }
     else if (form.id === 'intent-form') {
       const unchangedPrompt = data.intent.trim() === state.lastSubmittedPrompt;
@@ -1047,7 +1159,7 @@ document.addEventListener('submit', async event => {
       addEvent({ kind: 'manual', facts: cleanFacts(state.trip) }); state.requiredTripFields = []; state.requiredTripStep = 0; state.requoteNote = ''; state.searchRetryable = true;
       await busy('Finding your three ways to go', search);
     } else if (form.id === 'trip-form' || form.id === 'needs-form') {
-      const facts = cleanFacts(form.id === 'needs-form' ? { ...data, automatic: data.transmission === 'automatic', manual: data.transmission === 'manual', ...Object.fromEntries(['electric', ...Object.keys(extraKeys)].map(k => [k, Boolean(data[k])])) } : data);
+      const facts = cleanFacts(form.id === 'needs-form' ? { ...data, automatic: data.transmission === 'automatic', manual: data.transmission === 'manual' } : data);
       addEvent({ kind: 'manual', facts }); updateTrip(facts); state.requoteNote = ''; await busy('Updating your matches', search);
     } else if (form.id === 'image-review') {
       const entry = memory.events.find(e => e.id === state.reviewImageId);

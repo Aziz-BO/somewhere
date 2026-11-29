@@ -136,6 +136,7 @@ export function preferenceFacts(input = {}) {
 export function memoryFrom(events, today = new Date().toISOString().slice(0, 10)) {
   const facts = {}, evidence = {}, preferences = {};
   let age = { min: 0, max: 99 };
+  const addonTrips = new Map(), brandCounts = new Map();
   // A preference becomes a future default only after the customer validates it
   // on two distinct rentals. One validated rental is useful evidence, but not
   // enough to silently constrain the next search.
@@ -144,7 +145,9 @@ export function memoryFrom(events, today = new Date().toISOString().slice(0, 10)
     if (event.kind === 'validated-preference') validatedTrips.set(event.tripId || event.id, event);
     if (event.kind === 'choice') {
       Object.assign(preferences, event.preference);
+      if (event.preference?.brand) brandCounts.set(event.preference.brand, (brandCounts.get(event.preference.brand) || 0) + 1);
     }
+    if (event.kind === 'addon-selection' && event.tripId) addonTrips.set(event.tripId, event);
     if (event.kind === 'age') {
       // Upper bounds expire the next day: the customer's birthday may be tomorrow.
       if (event.yes || event.at?.slice(0, 10) === today) age = confirmAge(age, event.threshold, event.yes);
@@ -178,7 +181,18 @@ export function memoryFrom(events, today = new Date().toISOString().slice(0, 10)
       evidence[key] = { source: 'validated-preference', at: confirmed.event.at, id: confirmed.event.id };
     }
   }
-  return { facts, evidence, preferences, age };
+  const recentAddonTrips = [...addonTrips.values()].sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 3);
+  const prioritizedAddons = recentAddonTrips.length === 3
+    ? recentAddonTrips.map(event => new Set(event.selected || [])).reduce((shared, selected) => new Set([...shared].filter(code => selected.has(code))))
+    : new Set();
+  const totalBrandChoices = [...brandCounts.values()].reduce((sum, count) => sum + count, 0);
+  const [leadingBrand, leadingCount = 0] = [...brandCounts.entries()].sort((a, b) => b[1] - a[1])[0] || [];
+  const preferredBrand = leadingBrand && leadingCount / totalBrandChoices > 0.7 ? leadingBrand : '';
+  return {
+    facts, evidence, preferences, age,
+    addons: { trips: recentAddonTrips, prioritized: [...prioritizedAddons] },
+    brands: { counts: Object.fromEntries(brandCounts), total: totalBrandChoices, preferred: preferredBrand },
+  };
 }
 
 export function confirmAge(bounds, threshold, yes) {
@@ -196,11 +210,13 @@ export function replaceEntry(events, entry) {
 }
 
 export function choiceSignal(offer) {
+  const brand = ['BMW', 'Mercedes-Benz', 'Audi', 'Volkswagen', 'MINI', 'Porsche', 'Volvo'].find(name => new RegExp(`^${name.replace('-', '\\-')}\\b`, 'i').test(String(offer.title || '')));
   return {
     category: offer.body_style || offer.group_type || 'Car',
     transmission: offer.transmission_type,
     dailyPrice: Number(offer.price_per_day?.display_amount?.value || 0),
     currency: offer.price_per_day?.display_amount?.currency_code || 'EUR',
+    ...(brand ? { brand } : {}),
   };
 }
 
@@ -348,13 +364,22 @@ export function extractLocal(text, today = new Date()) {
   if (group && facts.passengers === undefined) facts.passengers = readCount(group[1]);
   const negated = prefix => /\b(?:no|without|not|remove|skip|turn off|disable|deactivate|don't (?:need|want)|won't need)\s+(?:(?:an?|the|any)\s+)?$/i.test(prefix);
   for (const [key, pattern] of [
-    ['electric', 'electric'], ['childSeat', '(?:baby|child|booster) seats?'], ['additionalDriver', '(?:additional|second|extra) driver'],
-    ['crossBorder', 'cross[- ]border(?: driving)?'], ['snowChains', 'snow chains'], ['winterTires', 'winter (?:tires|tyres|wheels)'],
+    ['electric', 'electric'],
+    // A family context is enough to include the right seat. Customers should
+    // not have to know the product name before we add it to the car choices.
+    ['childSeat', '(?:baby|infant|toddler|child(?:ren)?|kid(?:s)?|booster)(?: seats?)?'],
+    ['additionalDriver', '(?:additional|second|extra) driver'],
+    ['crossBorder', 'cross[- ]border(?: driving)?'],
+    // Snowy or icy plans imply chains just as explicitly as naming the add-on.
+    ['snowChains', '(?:snow chains|snow(?:ing|y)?|icy|ice)'],
+    ['winterTires', 'winter (?:tires|tyres|wheels)'],
   ]) {
     const match = [...text.matchAll(new RegExp('\\b(?:' + pattern + ')\\b', 'gi'))].at(-1);
     if (!match) continue;
     facts[key] = !negated(text.slice(0, match.index));
-    if (key === 'childSeat' && facts[key]) facts.seatType = match[0].split(' ')[0].toLowerCase();
+    if (key === 'childSeat' && facts[key]) {
+      facts.seatType = /baby|infant|toddler/i.test(match[0]) ? 'baby' : /booster/i.test(match[0]) ? 'booster' : 'child';
+    }
   }
   const transmission = [...text.matchAll(/\b(automatic|manual)\b/gi)].at(-1);
   if (transmission) {

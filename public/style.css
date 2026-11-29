@@ -15,8 +15,8 @@ dialog{color:var(--ink);border:1px solid var(--line);border-radius:26px;backgrou
 @media(max-height:560px){body{height:auto;min-height:100dvh}main{min-height:480px}.hero,.stage{min-height:480px}.hero-art{display:none}.hero{grid-template-columns:1fr;grid-template-rows:1fr}.ride-visual{min-height:130px}.details{min-height:380px}.checkout-card{min-height:500px}#hub{height:94dvh;max-height:94dvh;overflow:auto}.hub-body{min-height:120px}.hub-composer{flex-shrink:0}}
 
 /* The age requirement stays visible on the car itself, before the single confirmation step. */
-.age-badge{position:absolute;z-index:3;top:18px;right:18px;width:56px;height:56px;border-radius:50%;display:grid;place-items:center;background:#1d281f;color:#fff;font-size:23px;font-weight:800;line-height:1;box-shadow:0 6px 18px #18221835}.age-badge small{font-size:14px;align-self:end;margin:-13px 0 10px 27px}
-@media(max-width:700px){.age-badge{top:13px;right:13px;width:49px;height:49px;font-size:20px}.age-badge small{font-size:12px;margin:-12px 0 9px 24px}}
+.age-badge{position:absolute;z-index:3;top:18px;right:18px;display:flex;flex-direction:column;align-items:center;justify-content:center;width:82px;height:82px;border:2px solid #ff8a45;border-radius:50%;background:#1d281f;color:#fff;box-shadow:0 8px 23px #18221855;text-align:center}.age-badge>span{color:#ffbd91;font-size:8px;font-weight:800;letter-spacing:.09em;line-height:1.12;text-transform:uppercase}.age-badge strong{display:flex;align-items:baseline;margin-top:2px;font-size:31px;font-weight:900;letter-spacing:-.08em;line-height:.95}.age-badge em{margin-left:1px;color:#ff8a45;font-size:18px;font-style:normal}
+@media(max-width:700px){.age-badge{top:13px;right:13px;width:70px;height:70px}.age-badge>span{font-size:7px}.age-badge strong{font-size:27px}.age-badge em{font-size:16px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;scroll-behavior:auto!important}}
 /* Details replace the image and price block, leaving room for every field. */
 .ride:has(.details) .price-line{display:none}

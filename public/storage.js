@@ -40,6 +40,20 @@ export function saveMemory(data, scope = GUEST_SCOPE) {
   } catch { return false; }
 }
 
+// Demo-only local admin reporting. This can read profiles created in this same
+// browser and origin; it cannot see other devices or real customer accounts.
+export function loadProfiles() {
+  const scopes = [];
+  try {
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (!key?.startsWith(`${KEY_PREFIX}.`) || key.endsWith('.remember')) continue;
+      scopes.push(decodeURIComponent(key.slice(`${KEY_PREFIX}.`.length)));
+    }
+  } catch { /* Storage may be unavailable. */ }
+  return [...new Set(scopes)].map(scope => ({ scope, memory: loadMemory(scope) }));
+}
+
 const databases = new Map();
 async function database(scope) {
   const name = `somewhere.attachments.v3.${scopeName(scope)}`;
