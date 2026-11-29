@@ -1,4 +1,4 @@
-import { cleanFacts, preferenceFacts, memoryFrom, replaceEntry, choiceSignal, threeMatches, mismatches, extractLocal, swapCandidate, respondSwap, intakePrompt, missingTripFields, withReturnStation, SAME_STATION, PROTECTION_NAMES, matchesNamedExtra, offerMatchesMake } from './context.js';
+import { cleanFacts, preferenceFacts, memoryFrom, replaceEntry, choiceSignal, threeMatches, mismatches, extractLocal, swapCandidate, respondSwap, intakePrompt, missingTripFields, withReturnStation, SAME_STATION, PROTECTION_NAMES, matchesNamedExtra, offerMatchesMake, confirmAge } from './context.js';
 import { loadMemory, saveMemory, mediaStore } from './storage.js';
 import { currentUser, signIn, signOut } from './auth.js';
 
@@ -13,8 +13,10 @@ const storageScope = initialUser?.username || 'guest';
 const memory = loadMemory(storageScope);
 // A past rental route is never reused as personal context. Keep only explicit
 // add-on and vehicle preferences when upgrading an existing browser profile.
-const strippedTripFacts = memory.events.some(event => event.kind === 'age' || Object.keys(cleanFacts(event.facts)).some(key => !Object.hasOwn(preferenceFacts(event.facts), key)));
-memory.events = memory.events.filter(event => event.kind !== 'age').map(event => ({ ...event, facts: preferenceFacts(event.facts) }));
+const strippedTripFacts = memory.events.some(event => event.kind !== 'age' && Object.keys(cleanFacts(event.facts)).some(key => !Object.hasOwn(preferenceFacts(event.facts), key)));
+// Age confirmations are deliberately saved as their own consent-style events.
+// Other trip-only facts still do not become long-term context.
+memory.events = memory.events.map(event => event.kind === 'age' ? event : ({ ...event, facts: preferenceFacts(event.facts) }));
 if (strippedTripFacts) saveMemory(memory, storageScope);
 const state = { screen: 'home', index: 0, offers: [], detail: '', ai: false, drawer: '', historyPage: 0, memoryPage: 0, bookingPage: 0, checkoutTab: 'driver', driverPage: 0, driver: {}, consent: [], text: '', compose: '', attachment: null, attachmentTarget: 'hub', editId: null, location: null, branches: [], extrasPage: 0, proposals: {}, demoCustomer: 'you', user: initialUser, tripId: '', preferenceEdits: {}, requiredTripFields: [], requiredTripStep: 0, recordingTarget: 'hub', searchRetryable: false, lastSubmittedPrompt: '' };
 const labels = { pickup: 'Pickup', return: 'Return', destination: 'Destination', pickupDate: 'Pickup date', returnDate: 'Return date', pickupTime: 'Pickup time', returnTime: 'Return time', driverAge: 'Driver age at pickup', passengers: 'People', bags: 'Bags', automatic: 'Automatic', electric: 'Electric only', childSeat: 'Child seat', seatType: 'Seat type', additionalDriver: 'Second driver', crossBorder: 'Cross-border', snowChains: 'Snow chains', winterTires: 'Winter tyres', manual: 'Manual transmission', vehicleCategory: 'Vehicle type', vehicleMake: 'Make', mileage: 'Mileage', protection: 'Protection' };
@@ -78,7 +80,23 @@ function updateTrip(facts = {}) {
   notePreferenceEdits(recognized, previous);
 }
 const hasDriverAge = () => state.trip.driverAge != null && state.trip.driverAge !== '';
-const quoteAge = () => hasDriverAge() ? state.trip.driverAge : 25;
+const quoteAge = () => {
+  if (hasDriverAge()) return state.trip.driverAge;
+  const age = context().age;
+  return age.min >= 18 ? age.min : age.max < 25 ? 18 : 25;
+};
+const minimumAge = offer => {
+  const candidates = [offer?.minimum_driver_age, offer?.min_driver_age, offer?.driver_age_minimum, offer?.rental_requirements?.minimum_driver_age]
+    .map(Number).filter(age => Number.isInteger(age) && age >= 18 && age <= 99);
+  if (candidates.length) return candidates[0];
+  // The challenge offer payload does not consistently include age rules. Keep
+  // the displayed rule conservative for premium cars and lighter for standard
+  // categories, then let SIXT's final driver check remain authoritative.
+  const title = String(offer?.title || '').toLowerCase();
+  const premium = /\b(premium|luxury|porsche|bentley|maserati|ferrari|lamborghini)\b|\bbmw\s*(?:7|x7|i7)\b|\bmercedes(?:-benz)?\s*(?:s|g|amg)\b/.test(title)
+    || /PREMIUM|LUXURY/i.test(String(offer?.group_type || offer?.body_style || ''));
+  return premium ? 25 : 21;
+};
 const availabilityKey = () => JSON.stringify(['pickup', 'return', 'pickupDate', 'returnDate', 'pickupTime', 'returnTime', 'passengers', 'bags', 'automatic', 'manual', 'electric', 'vehicleCategory', 'vehicleMake'].map(key => state.trip[key]).concat(quoteAge()));
 const rentalKey = () => JSON.stringify([...Object.keys(extraKeys).map(key => state.trip[key]), state.trip.seatType, state.trip.mileage, state.trip.protection,
   Object.entries(state.trip.extraRequests || {}).filter(([, enabled]) => enabled).sort(([a], [b]) => a.localeCompare(b))]);
@@ -158,7 +176,7 @@ function cars() {
   const o = current();
   const make = state.trip.vehicleMake;
   const label = o && make && !offerMatchesMake(o, make) ? 'Alternative to ' + make : state.index === 0 ? 'Best match' : '';
-  return `<section class="stage"><div class="stage-heading"><button class="quiet" data-action="home" aria-label="Back to opening prompt">←</button><div>${step(2)}<p class="micro">${tripLine()}</p></div><span class="counter">${state.offers.length ? `${state.index + 1} / ${state.offers.length}` : '0 matches'}</span></div>${state.requoteNote ? `<div class="notice">${escape(state.requoteNote)}</div>` : ''}<article class="ride" aria-label="Car choices">${state.detail ? details() : o ? `<div class="ride-visual" id="swipe-area" tabindex="0" aria-label="${escape(o.title)}. Swipe left or right, or use the arrow buttons.">${label ? `<div class="ride-label">${escape(label)}</div>` : ''}<div class="car-orbit"></div><img src="${escape(imageFor(o))}" alt="${escape(o.title)}"><div class="swipe-controls"><button class="round" data-action="prev-car" aria-label="Previous car" ${state.index === 0 ? 'disabled' : ''}>←</button><div class="dots">${state.offers.map((_, i) => `<button data-car="${i}" aria-label="Show car ${i + 1}" aria-current="${i === state.index ? 'true' : 'false'}"></button>`).join('')}</div><button class="round" data-action="next-car" aria-label="Next car" ${state.index === state.offers.length - 1 ? 'disabled' : ''}>→</button></div></div><div class="ride-title"><h1>${escape(o.title)}</h1><p class="micro">Or similar · ${o.passengers_count} seats${state.trip.bags > 0 ? ` · ${o.bags_count} ${o.bags_count === 1 ? 'bag' : 'bags'}` : ''} · ${escape(o.transmission_display || o.transmission_type)}</p></div>` : `<div class="empty"><span class="large-symbol">↗</span><h1>A small change<br>of plans.</h1><p>SIXT returned no cars that match your trip at age ${quoteAge()}.</p><button class="secondary" data-detail="trip">Adjust the trip</button>${state.checkingReservation ? '<button class="quiet" data-action="swap-fallback">Explore a swap demo</button>' : ''}</div>`}<div class="ride-bottom">${o ? `<div class="price-line"><div><strong>${money(o.price_per_day)}</strong><span> / day</span></div><p>${money(o.price_total)} trip total<br><small>Before optional extras</small></p></div>` : ''}<button class="detail-toggle" data-action="toggle-details" aria-expanded="${Boolean(state.detail)}">${state.detail ? 'Back to car ⌃' : 'Details & preferences ⌄'}</button><button class="primary orange" data-action="choose" ${!o ? 'disabled' : ''}>${state.checkingReservation ? 'Review replacement proposal' : 'Choose this car'} <span>→</span></button></div></article><div class="stage-note"><button class="quote-age-control" data-action="age-info">${hasDriverAge() ? 'Driver age' : 'Preview driver age'}: ${quoteAge()}</button></div></section>`;
+  return `<section class="stage"><div class="stage-heading"><button class="quiet" data-action="home" aria-label="Back to opening prompt">←</button><div>${step(2)}<p class="micro">${tripLine()}</p></div><span class="counter">${state.offers.length ? `${state.index + 1} / ${state.offers.length}` : '0 matches'}</span></div>${state.requoteNote ? `<div class="notice">${escape(state.requoteNote)}</div>` : ''}<article class="ride" aria-label="Car choices">${state.detail ? details() : o ? `<div class="ride-visual" id="swipe-area" tabindex="0" aria-label="${escape(o.title)}. Swipe left or right, or use the arrow buttons.">${label ? `<div class="ride-label">${escape(label)}</div>` : ''}<span class="age-badge" aria-label="Minimum driver age ${minimumAge(o)}">${minimumAge(o)}<small>+</small></span><div class="car-orbit"></div><img src="${escape(imageFor(o))}" alt="${escape(o.title)}"><div class="swipe-controls"><button class="round" data-action="prev-car" aria-label="Previous car" ${state.index === 0 ? 'disabled' : ''}>←</button><div class="dots">${state.offers.map((_, i) => `<button data-car="${i}" aria-label="Show car ${i + 1}" aria-current="${i === state.index ? 'true' : 'false'}"></button>`).join('')}</div><button class="round" data-action="next-car" aria-label="Next car" ${state.index === state.offers.length - 1 ? 'disabled' : ''}>→</button></div></div><div class="ride-title"><h1>${escape(o.title)}</h1><p class="micro">Or similar · ${o.passengers_count} seats${state.trip.bags > 0 ? ` · ${o.bags_count} ${o.bags_count === 1 ? 'bag' : 'bags'}` : ''} · ${escape(o.transmission_display || o.transmission_type)}</p></div>` : `<div class="empty"><span class="large-symbol">↗</span><h1>A small change<br>of plans.</h1><p>SIXT returned no cars that match your trip at age ${quoteAge()}.</p><button class="secondary" data-detail="trip">Adjust the trip</button>${state.checkingReservation ? '<button class="quiet" data-action="swap-fallback">Explore a swap demo</button>' : ''}</div>`}<div class="ride-bottom">${o ? `<div class="price-line"><div><strong>${money(o.price_per_day)}</strong><span> / day</span></div><p>${money(o.price_total)} trip total<br><small>Before optional extras</small></p></div>` : ''}<button class="detail-toggle" data-action="toggle-details" aria-expanded="${Boolean(state.detail)}">${state.detail ? 'Back to car ⌃' : 'Details & preferences ⌄'}</button><button class="primary orange" data-action="choose" ${!o ? 'disabled' : ''}>${state.checkingReservation ? 'Review replacement proposal' : 'Choose this car'} <span>→</span></button></div></article><div class="stage-note">Confirm the driver’s age after choosing a car.</div></section>`;
 }
 function details() {
   const tab = state.detail;
@@ -521,7 +539,7 @@ async function chooseCar() {
     state.proposals[state.checkingReservation] = { offer: current(), at: now() };
     openHub('bookings'); return;
   }
-  if (!hasDriverAge()) { openAgeForm(true); return; }
+  if (state.confirmedAgeOfferId !== current().offer_id) { openAgeConfirmation(current()); return; }
   await busy('Preparing your rental', async () => {
     await prepareOptions();
     if (state.optionsDirty) await applyOptions();
@@ -535,6 +553,32 @@ async function chooseCar() {
     addEvent({ kind: 'choice', preference: choiceSignal(current()) });
     state.summary = null; state.checkoutTab = 'driver'; state.driverPage = 0; show('checkout');
   });
+}
+function openAgeConfirmation(offer) {
+  const threshold = minimumAge(offer);
+  state.ageOfferId = offer.offer_id;
+  modal(`One quick confirmation: ${threshold}+`, `<p><strong>${escape(offer.title)}</strong> is available for drivers aged ${threshold} and over.</p><p>Will the driver be ${threshold} or older at pickup?</p><form id="age-confirm-form" class="compact-form"><input type="hidden" name="threshold" value="${threshold}"><div class="modal-actions"><button class="secondary" name="answer" value="no">No, under ${threshold}</button><button class="primary orange" name="answer" value="yes">Yes, ${threshold}+</button></div></form><p class="micro">We save only this age range in this browser profile. SIXT verifies the exact age from the driver’s date of birth before reservation.</p>`, '');
+}
+async function submitAgeConfirmation(answer, threshold) {
+  const offerId = state.ageOfferId;
+  const yes = answer === 'yes';
+  if (!['yes', 'no'].includes(answer)) throw new Error('Please confirm the driver’s age range.');
+  confirmAge(context().age, threshold, yes);
+  addEvent({ kind: 'age', threshold, yes });
+  state.confirmedAgeOfferId = yes ? offerId : '';
+  $('#modal').close();
+  if (state.availability !== availabilityKey()) {
+    state.requoteNote = yes
+      ? `Showing offers for a driver aged ${threshold} or over.`
+      : `Showing offers that also suit a driver under ${threshold}.`;
+    await busy('Checking offers for the driver', search);
+    if (!yes) { toast(`That car needs ${threshold}+. Choose a car that matches the driver’s age range.`); return; }
+    const index = state.offers.findIndex(offer => offer.offer_id === offerId);
+    if (index < 0) { toast('That car is not available for this age range. Choose one of these matches.'); return; }
+    state.index = index;
+  }
+  if (!yes) { toast(`That car needs ${threshold}+. Choose a car that matches the driver’s age range.`); return; }
+  await chooseCar();
 }
 function openAgeForm(continueBooking = false) {
   state.continueAfterAge = continueBooking;
@@ -821,6 +865,7 @@ document.addEventListener('submit', async event => {
       if (entry) addEvent({ ...entry, facts, reviewed: true });
       updateTrip(facts); $('#modal').close(); await busy('Checking cars for your journey', search);
     } else if (form.id === 'options-form') await busy('Applying your rental options', applyOptions);
+    else if (form.id === 'age-confirm-form') await submitAgeConfirmation(data.answer, Number(data.threshold));
     else if (form.id === 'quote-age-form') await submitAge(data.driverAge);
     else if (form.id === 'driver-form') await submitDriver(form);
     else if (form.id === 'confirm-form') await confirmReservation();

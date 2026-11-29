@@ -33,9 +33,10 @@ The normal car/details screens fit common portrait phone viewports. Detail forms
 
 - **Story:** timestamped text, image attachments and recorded audio. Voice playback uses the original recording. A browser speech recognizer supplies a transcript when available; otherwise the customer can type one. Editing replaces that entry and its extracted facts instead of appending a contradictory revision.
 - **Trips:** saved confirmed test-reservation snapshots, optional suggestions and mismatch warnings. Changed capacity/preferences can trigger a new live availability search for the reservation's original branch and dates. A selected replacement shows the new base quote and vehicle attributes; the customer can save the proposal for SIXT support.
-- **Context:** explicit trip facts, the last car-choice preference, and confirmed age bounds. Customers can forget individual facts, reset age answers, turn off persistence, or delete the entire local story and media.
 
-Memory is local to this browser, not an authenticated or cross-device customer account. Facts are stored in localStorage; media uses IndexedDB. Driver email, phone, address and date of birth are not persisted in that memory. Exact age bounds may be derived from the entered birth date without retaining it. Choosing an expensive car creates a price/category preference, **not a wealth, family or age claim**.
+Context is intentionally not shown in the interface. It is scoped to the optional local username; guests have their own separate browser profile. Facts are stored in a per-user localStorage key and media in a per-user IndexedDB database. Driver email, phone, address and date of birth are not persisted in this context.
+
+The context engine keeps the active rental separate from future preferences. Pickup/return stations, dates, times, passenger count, bags and exact driver age are used only for the current rental. Explicit vehicle and add-on choices—such as electric, automatic, child seat, Wi-Fi or protection—become a future default only after they are validated on two separate rentals. A car choice only softly ranks future offers; it never creates wealth, family or age claims.
 
 Unrequested child seats are off by default. A red × means **not requested**, not “this customer has no children.” Baby, child and booster seat preferences are distinguished when stated. Extras are one unit per selected charge code; check the actual seat suitability with the provider.
 
@@ -49,9 +50,9 @@ Without the key, basic matching handles explicit counts, common preferences, a l
 
 ## Age quotes and eligibility
 
-Enter the driver’s age at pickup in the trip prompt or use the age control on the offers screen. The app sends that exact age to SIXT so the results and prices reflect the driver’s age. When no age is supplied, the offers screen labels 25 as the preview age and asks for the actual age before moving to checkout.
+Each car displays a visible age badge, such as **21+** or **25+**. After the customer chooses a car, the app asks one focused question: whether the driver meets that car's minimum age. The resulting age range is saved in that browser-user profile and used to request suitable alternatives. The app does not ask for an age before the customer has chosen a car.
 
-SIXT staging returns different inventories by age and does not expose a verified minimum for each offer. The age shown on a card identifies the age used for the quote. At checkout a birth date that gives a different age at pickup triggers a fresh quote. SIXT’s category and licence rules apply at pickup. [SIXT rental information for Germany](https://www.sixt.com/car-rental/germany/).
+SIXT staging does not consistently expose a verified minimum for every offer. The prototype uses an explicit provider rule where available, otherwise a conservative 21+/25+ category rule; SIXT's final driver check remains authoritative. At checkout, a birth date that gives a different age at pickup triggers a fresh quote. SIXT’s category and licence rules apply at pickup. [SIXT rental information for Germany](https://www.sixt.com/car-rental/germany/).
 
 ## Reservation changes and swap demo
 
@@ -83,7 +84,7 @@ Live browser QA reached the final SIXT summary for Munich Airport, 5–7 Decembe
 
 - Public SIXT stage MCP: `https://hackatum26-mcp-stage.goorange.sixt.com/customer/mcp`; no authentication header required by the challenge.
 - Server-only draft IDs, expiring cookie sessions, same-origin checks, bounded bodies and rate limiting. MCP starts are spaced at least 1.1 seconds apart.
-- Sessions and unconfirmed drafts expire or are lost on server restart. Browser refresh preserves context and confirmed snapshots, but starts a new search flow.
+- Sessions and unconfirmed drafts expire or are lost on server restart. Browser refresh preserves the signed-in user's local context and confirmed snapshots, but starts a new search flow.
 - Actual model, colour and road suitability are not guaranteed. Vehicle data comes from the stage feed and can contain inconsistencies.
 - A required payment guarantee without a saved profile payment method blocks confirmation.
 - Local prototype only. Production needs authenticated profiles, durable server storage, HTTPS, fleet/modification integrations and real notification delivery. Sites hosting was not used because the installed plugin's setup/publishing helpers are unavailable in this environment.
@@ -92,8 +93,8 @@ Live browser QA reached the final SIXT summary for Munich Airport, 5–7 Decembe
 
 - [server.mjs](./server.mjs): guarded MCP operations, optional text/vision extraction, age re-quote enforcement and static server.
 - [trip.mjs](./trip.mjs): trip validation, filtering, MCP decoding and final confirmation guards.
-- [public/app.js](./public/app.js): the three-screen experience, media capture, history and explicitly simulated swap flow.
+- [public/app.js](./public/app.js): the three-screen experience, per-user local profile handling, age confirmation, media capture, history and explicitly simulated swap flow.
 - [public/context.js](./public/context.js): deterministic context replay, extraction, ranking, age and swap rules, shared with tests.
-- [public/storage.js](./public/storage.js): browser persistence and attachment storage.
+- [public/storage.js](./public/storage.js): per-user browser persistence and attachment storage.
 - [public/style.css](./public/style.css): responsive viewport layout and accessible overflow fallbacks.
 - [test/context.test.mjs](./test/context.test.mjs) and [test/trip.test.mjs](./test/trip.test.mjs): core logic and commitment boundaries.
