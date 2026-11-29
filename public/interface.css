@@ -32,6 +32,9 @@
 .hero .trip-questions>div>p:last-child,.hero .station-choice>p:not(.eyebrow){color:#645f58}
 .hero .trip-questions .primary{background:var(--ink);color:#fff}
 .hero .trip-questions .secondary{background:#fff;border-color:#d9c3b1}
+.search-retry{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border:1px solid #efb284;border-radius:14px;background:#fff9f1;color:#3d3128;font-size:12px;line-height:1.4}
+.search-retry .secondary{min-height:38px;flex:0 0 auto;padding:8px 12px;font-size:12px;background:#fff}
+@media(max-width:700px){.search-retry{align-items:stretch;flex-direction:column}.search-retry .secondary{width:100%}}
 .hero .station-choice .branch{background:#fff;border-color:#e7d1bd;transition:border-color .2s ease,transform .2s ease,box-shadow .2s ease}
 .hero .station-choice .branch:hover,.hero .station-choice .branch:focus-visible{border-color:#f36a13;box-shadow:0 5px 18px #a8441620;transform:translateY(-1px)}
 .hero .previous-trip{background:#fff5ea;border-color:#e9a473;color:#433b32}

@@ -2,7 +2,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { validateTrip, rankOffers, decodeMcp, validateConfirmation } from './trip.mjs';
+import { validateTrip, rankOffers, decodeMcp, validateConfirmation, createDraftWithOfferRecovery } from './trip.mjs';
 import { cleanFacts, ageOn, rentalDate, SAME_STATION, VEHICLE_CATEGORIES, offerMatchesMake, vehicleFamily } from './public/context.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -123,6 +123,7 @@ async function route(path, data, s) {
       ...(category ? { car_group_types: category } : {}),
       ...(trip.electric ? { show_electric_only: true } : {}), show_cheapest_only: false,
     };
+    s.search = undefined; s.searchCriteria = undefined; s.booking = undefined;
     const result = await mcp('GetOffers', criteria);
     const requirements = { ...trip, vehicleMake: '' };
     const matches = new Map();
@@ -143,7 +144,7 @@ async function route(path, data, s) {
       page = next;
     }
     const offers = rankOffers([...matches.values()], requirements);
-    s.trip = trip; s.search = { ...result, offers }; s.booking = undefined; s.summary = undefined; s.confirmation = undefined; s.driverVerified = false;
+    s.trip = trip; s.search = { ...result, offers }; s.searchCriteria = criteria; s.summary = undefined; s.confirmation = undefined; s.driverVerified = false;
     return { ...s.search, location, returnLocation };
   }
   if (path === '/api/draft') {
@@ -152,7 +153,16 @@ async function route(path, data, s) {
       return { booking: s.booking, mileage: s.mileage };
     }
     const offer = need(s.search?.offers?.find(item => item.offer_id === data.offerId), 'This offer has expired. Search again.');
-    s.booking = await mcp('CreateBooking', { offer_id: offer.offer_id, offer_matrix_id: s.search.offer_matrix_id, currency: offer.price_total.display_amount.currency_code });
+    const recovered = await createDraftWithOfferRecovery({
+      offer, offerMatrixId: s.search.offer_matrix_id, criteria: s.searchCriteria,
+      getOffers: args => mcp('GetOffers', args),
+      createBooking: offerMatrixId => mcp('CreateBooking', {
+        offer_id: offer.offer_id, offer_matrix_id: offerMatrixId, currency: offer.price_total.display_amount.currency_code,
+      }),
+    });
+    s.booking = recovered.booking;
+    s.search.offer_matrix_id = recovered.offerMatrixId;
+    s.search.offers = s.search.offers.map(item => item.offer_id === offer.offer_id ? recovered.offer : item);
     s.selectedOffer = data.offerId; s.summary = undefined; s.protection = undefined; s.extras = undefined; s.confirmation = undefined;
     need(s.booking.booking_id, 'SIXT did not create a draft. Search again.');
     s.mileage = await mcp('GetMileagePlans', bookingArgs(s));

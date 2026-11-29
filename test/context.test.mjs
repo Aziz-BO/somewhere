@@ -71,6 +71,14 @@ test('Düsseldorf prompt yields Berlin-local dates and times and defaults to the
   assert.deepEqual(rental, { pickup: 'Düsseldorf Airport', return: '@pickup', pickupDate: '2026-11-30', returnDate: '2026-12-03', pickupTime: '08:00', returnTime: '14:00', passengers: 6, winterTires: true, vehicleCategory: 'suv' });
   assert.deepEqual(missingTripFields(rental), []);
 });
+test('Berlin to Munich prompt needs only the return day, then keeps the completed route', () => {
+  const prompt = extractLocal('from berlin to munich tomorrow.', new Date('2026-11-29T12:00:00+01:00'));
+  assert.deepEqual(missingTripFields(prompt), ['returnDate']);
+  const completed = withReturnStation({ ...prompt, ...cleanFacts({ returnDate: '2026-12-02' }) });
+  assert.deepEqual(missingTripFields(completed), []);
+  assert.equal(completed.pickup, 'berlin');
+  assert.equal(completed.return, 'munich');
+});
 test('prompts extract seating counts and booking preferences from ordinary wording', () => {
   assert.deepEqual(extractLocal('I want 7 seats.'), { passengers: 7 });
   assert.deepEqual(extractLocal('A seven-seater with two big suitcases.'), { passengers: 7, bags: 2 });

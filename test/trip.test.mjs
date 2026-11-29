@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateTrip, rankOffers, decodeMcp, validateConfirmation } from '../trip.mjs';
+import { validateTrip, rankOffers, decodeMcp, validateConfirmation, createDraftWithOfferRecovery } from '../trip.mjs';
 
 const trip = { pickup: 'Munich Airport', return: 'Munich Airport', pickupDate: '2026-12-05', returnDate: '2026-12-07', passengers: 3, bags: 2, age: 25 };
 test('trip validation rejects impossible dates, reversed dates and invalid capacity', () => {
@@ -50,4 +50,48 @@ test('confirmation requires explicit intent, exact reviewed price and required c
 });
 test('unsupported payment guarantees block confirmation', () => {
   assert.throws(() => validateConfirmation({ ...summary, payment_required_at_booking: true, payment_method_on_profile: false }, confirm), /payment method/);
+});
+
+test('a stale SIXT offer retries once using a fresh matrix without changing the displayed price', async () => {
+  const offer = { offer_id: 'car-1', price_total: { display_amount: { value: '53.98', currency_code: 'EUR' } } };
+  const matrices = [], pages = [];
+  const result = await createDraftWithOfferRecovery({
+    offer, offerMatrixId: 'old-matrix', criteria: { pickup_date: '2026-12-05' },
+    getOffers: async args => {
+      pages.push(args);
+      return args.page === 2
+        ? { offer_matrix_id: 'fresh-matrix', page: 2, offers: [offer], has_more: false }
+        : { offer_matrix_id: 'fresh-matrix', page: 1, offers: [], has_more: true };
+    },
+    createBooking: async matrix => {
+      matrices.push(matrix);
+      if (matrix === 'old-matrix') throw new Error('booking service: ERROR_OFFER_NOT_FOUND');
+      return { booking_id: 'draft-1' };
+    },
+  });
+  assert.deepEqual(matrices, ['old-matrix', 'fresh-matrix']);
+  assert.deepEqual(pages[1], { pickup_date: '2026-12-05', offer_matrix_id: 'fresh-matrix', page: 2 });
+  assert.equal(result.booking.booking_id, 'draft-1');
+});
+
+test('a changed price is never booked silently after an offer expires', async () => {
+  const offer = { offer_id: 'car-1', price_total: { display_amount: { value: '53.98', currency_code: 'EUR' } } };
+  let createCalls = 0;
+  await assert.rejects(createDraftWithOfferRecovery({
+    offer, offerMatrixId: 'old-matrix', criteria: {},
+    getOffers: async () => ({ offer_matrix_id: 'fresh-matrix', offers: [{ ...offer, price_total: { display_amount: { value: '63.98', currency_code: 'EUR' } } }] }),
+    createBooking: async () => { createCalls++; throw new Error('ERROR_OFFER_NOT_FOUND'); },
+  }), /price changed/);
+  assert.equal(createCalls, 1);
+});
+
+test('a second offer-not-found response stops after one refresh', async () => {
+  const offer = { offer_id: 'car-1', price_total: { display_amount: { value: '53.98', currency_code: 'EUR' } } };
+  let createCalls = 0;
+  await assert.rejects(createDraftWithOfferRecovery({
+    offer, offerMatrixId: 'old-matrix', criteria: {},
+    getOffers: async () => ({ offer_matrix_id: 'fresh-matrix', offers: [offer] }),
+    createBooking: async () => { createCalls++; throw new Error('ERROR_OFFER_NOT_FOUND'); },
+  }), /Offer expired/);
+  assert.equal(createCalls, 2);
 });

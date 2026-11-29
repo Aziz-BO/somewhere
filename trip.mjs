@@ -61,3 +61,45 @@ export function decodeMcp(body) {
   if (result.isError || content.error) throw new Error(typeof content.error === 'string' ? content.error : content.message || JSON.stringify(content.error) || 'SIXT could not complete this step.');
   return content;
 }
+
+export function offerNotFound(error) {
+  return /\bERROR_OFFER_NOT_FOUND\b/i.test(error?.message || '');
+}
+
+const sameDisplayedQuote = (original, fresh) => {
+  const oldPrice = original.price_total?.display_amount;
+  const newPrice = fresh.price_total?.display_amount;
+  return oldPrice && newPrice && Boolean(oldPrice.currency_code) && Number.isFinite(Number(oldPrice.value))
+    && Number(oldPrice.value) === Number(newPrice.value)
+    && oldPrice.currency_code === newPrice.currency_code;
+};
+
+export async function createDraftWithOfferRecovery({ offer, offerMatrixId, criteria, getOffers, createBooking }) {
+  try {
+    return { booking: await createBooking(offerMatrixId), offerMatrixId, offer };
+  } catch (error) {
+    if (!offerNotFound(error)) throw error;
+  }
+
+  if (!criteria) throw new Error('Offer expired. Refresh your matches and choose again.');
+  let page = await getOffers(criteria);
+  const freshMatrixId = page.offer_matrix_id;
+  if (!freshMatrixId) throw new Error('Offer expired. Refresh your matches and choose again.');
+  let freshOffer = page.offers?.find(item => item.offer_id === offer.offer_id);
+  for (let remaining = 12; !freshOffer && remaining > 0 && page.has_more && Number.isInteger(page.page); remaining--) {
+    const next = await getOffers({ ...criteria, offer_matrix_id: freshMatrixId, page: page.page + 1 });
+    if (next.offer_matrix_id !== freshMatrixId || next.page !== page.page + 1) break;
+    freshOffer = next.offers?.find(item => item.offer_id === offer.offer_id);
+    page = next;
+  }
+  if (!freshOffer || !sameDisplayedQuote(offer, freshOffer)) {
+    throw new Error('Offer expired or its price changed. Refresh your matches and choose again.');
+  }
+  try {
+    const booking = await createBooking(freshMatrixId);
+    return { booking, offerMatrixId: freshMatrixId, offer: freshOffer };
+  } catch (error) {
+    if (offerNotFound(error)) throw new Error('Offer expired. Refresh your matches and choose again.');
+    throw error;
+  }
+}

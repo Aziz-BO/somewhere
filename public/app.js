@@ -14,7 +14,7 @@ const memory = loadMemory();
 const strippedTripFacts = memory.events.some(event => event.kind === 'age' || Object.keys(cleanFacts(event.facts)).some(key => !Object.hasOwn(preferenceFacts(event.facts), key)));
 memory.events = memory.events.filter(event => event.kind !== 'age').map(event => ({ ...event, facts: preferenceFacts(event.facts) }));
 if (strippedTripFacts) saveMemory(memory);
-const state = { screen: 'home', index: 0, offers: [], detail: '', ai: false, drawer: '', historyPage: 0, memoryPage: 0, bookingPage: 0, checkoutTab: 'driver', driverPage: 0, driver: {}, consent: [], text: '', compose: '', attachment: null, attachmentTarget: 'hub', editId: null, location: null, branches: [], extrasPage: 0, proposals: {}, demoCustomer: 'you', user: currentUser(), tripId: '', preferenceEdits: {}, requiredTripFields: [], requiredTripStep: 0, recordingTarget: 'hub' };
+const state = { screen: 'home', index: 0, offers: [], detail: '', ai: false, drawer: '', historyPage: 0, memoryPage: 0, bookingPage: 0, checkoutTab: 'driver', driverPage: 0, driver: {}, consent: [], text: '', compose: '', attachment: null, attachmentTarget: 'hub', editId: null, location: null, branches: [], extrasPage: 0, proposals: {}, demoCustomer: 'you', user: currentUser(), tripId: '', preferenceEdits: {}, requiredTripFields: [], requiredTripStep: 0, recordingTarget: 'hub', searchRetryable: false, lastSubmittedPrompt: '' };
 const labels = { pickup: 'Pickup', return: 'Return', destination: 'Destination', pickupDate: 'Pickup date', returnDate: 'Return date', pickupTime: 'Pickup time', returnTime: 'Return time', driverAge: 'Driver age at pickup', passengers: 'People', bags: 'Bags', automatic: 'Automatic', electric: 'Electric only', childSeat: 'Child seat', seatType: 'Seat type', additionalDriver: 'Second driver', crossBorder: 'Cross-border', snowChains: 'Snow chains', winterTires: 'Winter tyres', manual: 'Manual transmission', vehicleCategory: 'Vehicle type', vehicleMake: 'Make', mileage: 'Mileage', protection: 'Protection' };
 const extraKeys = { childSeat: 'CS', additionalDriver: 'AD', crossBorder: 'UF', snowChains: 'SC', winterTires: '' };
 const formatFact = (key, value) => key === 'extraRequests'
@@ -46,6 +46,7 @@ function addEvent(entry) {
   memory.events = replaceEntry(memory.events, event); persist();
 }
 function resetTrip() {
+  state.searchRetryable = false; state.requiredTripFields = []; state.requiredTripStep = 0; state.lastSubmittedPrompt = '';
   state.tripId = newId(); state.preferenceEdits = {}; state.trip = { ...defaults };
   updateTrip(context().facts); state.preferenceEdits = {};
 }
@@ -99,10 +100,22 @@ async function busy(message, fn) {
   (document.querySelector('dialog[open]') || document.body).append(layer); app.inert = true;
   const dialog = $('#hub'); if (dialog?.open) dialog.inert = true;
   try { return await fn(); } catch (e) {
-    if (/expired|choose a SIXT pickup branch first|choose a car first|review the rental options first/i.test(e.message)) {
+    if (/ERROR_OFFER_NOT_FOUND|offer expired|price changed/i.test(e.message) && !missingTripFields(state.trip).length) {
+      state.options = null; state.summary = null; state.availability = null;
+      try {
+        await search();
+        toast(state.screen === 'cars' ? 'That offer is no longer available. We refreshed your cars; choose one again.' : 'Your trip details are saved. Choose a station to continue.');
+      } catch {
+        state.searchRetryable = true; show('home');
+        toast('SIXT could not refresh that offer. Your trip details are saved; try the search again.');
+      }
+    } else if (/expired|choose a SIXT pickup branch first|choose a car first|review the rental options first/i.test(e.message)) {
       state.offers = []; state.location = null; state.options = null; state.summary = null; state.detail = 'trip'; show('cars');
       toast('Your quote or session expired. Update your matches to fetch fresh availability.');
-    } else toast(e.message);
+    } else {
+      if (state.screen === 'home' && state.searchRetryable) render();
+      toast(e.message);
+    }
   } finally { state.busy = false; layer.remove(); app.inert = false; if ($('#hub')) $('#hub').inert = false; }
 }
 function show(screen) { state.screen = screen; render(); }
@@ -134,7 +147,9 @@ function home() {
   const attachmentReady = promptAttachment ? `<div class="intent-attachment">${promptAttachment.kind === 'voice' ? 'Voice note ready' : `${escape(promptAttachment.name)} ready`}<button type="button" class="link-button" data-action="remove-attachment">Remove</button></div>` : '';
   const heroPrompt = state.branches.length ? `Choose your ${role} station to see your cars.` : prompt.question;
   const composer = `<form id="intent-form" class="trip-composer"><label class="sr-only" for="intent">Tell us about your trip</label><textarea id="intent" name="intent" maxlength="2000" placeholder="Tell us your plans, or record a voice note.">${escape(state.text)}</textarea>${attachmentReady}<div class="intent-actions"><div class="intent-tools">${voicePill}<button type="button" class="prompt-upload" data-action="upload-intent" aria-label="Attach an image, PDF or text document">↥</button><input type="file" id="intent-attachment-input" accept="image/png,image/jpeg,image/webp,application/pdf,text/plain" hidden></div><button class="primary" type="submit" ${state.recording && state.recordingTarget === 'intent' ? 'disabled' : ''}>Find my way <span>↗</span></button></div></form>`;
-  return `<section class="hero"><div class="hero-copy"><h1 class="hero-title">Your trip starts here.</h1><p>${escape(heroPrompt)}</p>${composer}${inlineTripQuestions()}${stationChoice}<div class="suggestions"><button data-preset="Two people, one bag. A weekend away.">Weekend away ↗</button><button data-preset="An electric car for a city break.">Go electric ↗</button></div><p class="micro">${missingTripFields(state.trip).length ? 'Share only what is needed for this rental. Add a voice note, image or document.' : 'Ready to find your three ways to go.'}</p></div><div class="hero-art" aria-hidden="true"><img src="${photo}" alt=""></div>${fleetLoop()}</section>`;
+  const retryNotice = state.searchRetryable && !state.branches.length && !state.requiredTripFields.length && !missingTripFields(state.trip).length
+    ? `<div class="search-retry"><span>Your pickup, return and dates are saved for this search.</span><button type="button" class="secondary" data-action="retry-trip">Try this trip again</button></div>` : '';
+  return `<section class="hero"><div class="hero-copy"><h1 class="hero-title">Your trip starts here.</h1><p>${escape(heroPrompt)}</p>${composer}${retryNotice}${inlineTripQuestions()}${stationChoice}<div class="suggestions"><button data-preset="Two people, one bag. A weekend away.">Weekend away ↗</button><button data-preset="An electric car for a city break.">Go electric ↗</button></div><p class="micro">${missingTripFields(state.trip).length ? 'Share only what is needed for this rental. Add a voice note, image or document.' : 'Ready to find your three ways to go.'}</p></div><div class="hero-art" aria-hidden="true"><img src="${photo}" alt=""></div>${fleetLoop()}</section>`;
 }
 function tripLine() { return `${escape(state.location?.title || state.trip.pickup)} → ${escape(state.returnLocation?.title || (state.trip.return === SAME_STATION ? state.trip.pickup : state.trip.return))} · ${escape(state.trip.pickupDate?.slice(5) || '')} — ${escape(state.trip.returnDate?.slice(5) || '')}`; }
 function cars() {
@@ -262,6 +277,7 @@ function openAccount() {
 function requiredTripDetails() {
   const missing = missingTripFields(state.trip);
   if (!missing.length) return false;
+  state.searchRetryable = false;
   state.requiredTripFields = missing; state.requiredTripStep = 0;
   show('home');
   return true;
@@ -339,6 +355,7 @@ async function search() {
   state.offers = threeMatches(result.offers || [], context().preferences, state.trip.vehicleMake);
   state.index = 0; state.detail = ''; state.options = null; state.summary = null; state.confirmation = null; state.consent = [];
   state.detailsDirty = false; state.optionsDirty = false;
+  state.searchRetryable = false;
   show('cars');
   if (state.offers.length < 3 && state.offers.length) toast(`SIXT returned ${state.offers.length} suitable ${state.offers.length === 1 ? 'option' : 'options'}. We won’t add unsuitable cars to make three.`);
 }
@@ -373,7 +390,7 @@ async function processMessage(text, attachment = null, editId = null, startNewTr
     } else transientMedia.set(entry.mediaId, attachment.blob);
   } else if (prior?.mediaId) { await mediaStore('delete', prior.mediaId).catch(() => {}); transientMedia.delete(prior.mediaId); }
   addEvent(entry);
-  if (startNewTrip) resetTrip();
+  if (startNewTrip) { resetTrip(); state.lastSubmittedPrompt = text.trim(); }
   updateTrip(parsed.facts);
   if (state.locationQuery !== state.trip.pickup) state.location = null;
   if (state.returnLocationQuery !== state.trip.return) state.returnLocation = null;
@@ -410,6 +427,7 @@ async function processMessage(text, attachment = null, editId = null, startNewTr
     return;
   }
   if (requiredTripDetails()) return;
+  state.searchRetryable = true;
   await search();
 }
 function switchCar(index) {
@@ -685,6 +703,7 @@ const actions = {
   'close-modal': () => $('#modal').close(),
   'prev-car': () => switchCar(state.index - 1), 'next-car': () => switchCar(state.index + 1),
   'trip-step-back': () => { state.requiredTripStep = Math.max(0, state.requiredTripStep - 1); show('home'); },
+  'retry-trip': () => busy('Retrying your car search', search),
   'toggle-details': () => { state.detail = state.detail ? '' : 'trip'; render(); },
   'age-info': () => openAgeForm(),
   choose: chooseCar,
@@ -776,7 +795,11 @@ document.addEventListener('submit', async event => {
       state.user = await signIn(data.username, data.password);
       $('#modal').close(); renderAccount(); toast(`Signed in as ${state.user.displayName}.`);
     }
-    else if (form.id === 'intent-form') await busy('Finding your three ways to go', () => processMessage(data.intent, state.attachmentTarget === 'intent' ? state.attachment : null, null, true));
+    else if (form.id === 'intent-form') {
+      const unchangedPrompt = data.intent.trim() === state.lastSubmittedPrompt;
+      await busy('Finding your three ways to go', () => state.searchRetryable && unchangedPrompt && !missingTripFields(state.trip).length
+        ? search() : processMessage(data.intent, state.attachmentTarget === 'intent' ? state.attachment : null, null, true));
+    }
     else if (form.id === 'message-form') await busy('Updating your trip', () => processMessage(data.message, state.attachment, state.editId));
     else if (form.id === 'required-trip-form') {
       const facts = cleanFacts(data);
@@ -785,7 +808,7 @@ document.addEventListener('submit', async event => {
         state.requiredTripStep += 1; show('home'); return;
       }
       if (state.trip.returnDate <= state.trip.pickupDate) throw new Error('Choose a last rental day after the first rental day.');
-      addEvent({ kind: 'manual', facts: cleanFacts(state.trip) }); state.requiredTripFields = []; state.requiredTripStep = 0; state.requoteNote = '';
+      addEvent({ kind: 'manual', facts: cleanFacts(state.trip) }); state.requiredTripFields = []; state.requiredTripStep = 0; state.requoteNote = ''; state.searchRetryable = true;
       await busy('Finding your three ways to go', search);
     } else if (form.id === 'trip-form' || form.id === 'needs-form') {
       const facts = cleanFacts(form.id === 'needs-form' ? { ...data, automatic: data.transmission === 'automatic', manual: data.transmission === 'manual', ...Object.fromEntries(['electric', ...Object.keys(extraKeys)].map(k => [k, Boolean(data[k])])) } : data);
